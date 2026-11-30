@@ -16,6 +16,8 @@ import (
 )
 
 type admission struct {
+	Cursor     int
+	Pins       string
 	ID         string
 	Generation int
 }
@@ -43,7 +45,7 @@ func read(path string, v any) (bool, error) {
 	return true, json.Unmarshal(b, v)
 }
 
-func (c coordinator) admit(r io.Reader, expectedPR int) (job, error) {
+func (c coordinator) admit(r io.Reader, expectedPR, cursor int) (job, error) {
 	var pins struct {
 		live.Input
 		Scenarios map[string]live.Scenario `json:"scenarios,omitempty"`
@@ -68,7 +70,19 @@ func (c coordinator) admit(r io.Reader, expectedPR int) (job, error) {
 		return job{}, err
 	}
 	defer lock.Close()
-	pop, err := registration.Pin(c.store, c.provider, c.target, pins.PR)
+	active := filepath.Join(root, "current.json")
+	var previous admission
+	if _, err := read(active, &previous); err != nil {
+		return job{}, err
+	}
+	pinsID := hash(pins)
+	if cursor == resumeCursor && previous.Generation != 0 && previous.Pins == pinsID {
+		cursor = previous.Cursor
+	}
+	if cursor >= 0 && cursor < previous.Cursor {
+		cursor = previous.Cursor
+	}
+	pop, err := registration.PinAt(c.store, c.provider, c.target, pins.PR, cursor)
 	if err != nil {
 		return job{}, err
 	}
@@ -82,16 +96,17 @@ func (c coordinator) admit(r io.Reader, expectedPR int) (job, error) {
 		}
 	}
 	id := hash([]any{j.Input, j.Scenarios, pop.SnapshotRevision})
-	active := filepath.Join(root, "current.json")
-	if _, err := read(active, &j.admission); err != nil {
-		return job{}, err
-	}
+	j.admission = previous
+	j.Cursor = pop.Cursor
+	j.Pins = pinsID
 	if j.ID != id {
 		j.ID = id
 		j.Generation++
 		if err := filestate.Write(filepath.Join(j.dir(), "request.json"), j); err != nil {
 			return job{}, err
 		}
+	}
+	if j.admission != previous {
 		if err := filestate.Write(active, j.admission); err != nil {
 			return job{}, err
 		}

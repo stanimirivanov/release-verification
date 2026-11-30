@@ -2,6 +2,7 @@
 package assessment
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -55,7 +56,7 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	if *follow != "" {
 		return c.follow(*follow, emit)
 	}
-	j, err := c.admit(in, 0)
+	j, err := c.admit(in, 0, -1)
 	if err != nil {
 		return err
 	}
@@ -64,10 +65,14 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 
 type coordinator struct{ provider, target, store, routes, evidence string }
 
+const resumeCursor = -2
+
 func (c coordinator) follow(path string, emit func(publication) error) (result error) {
 	var workers sync.WaitGroup
 	var last int
 	var pr int
+	var previousPins []byte
+	var cursor int
 	failures := make(chan error, 1)
 	defer func() {
 		workers.Wait()
@@ -80,32 +85,45 @@ func (c coordinator) follow(path string, emit func(publication) error) (result e
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		file, err := os.Open(path)
+		pins, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) && last != 0 {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		j, err := c.admit(file, pr)
-		file.Close()
-		if err != nil {
-			return err
+		limit := -1
+		if previousPins == nil {
+			limit = resumeCursor
+		} else if bytes.Equal(pins, previousPins) {
+			limit = cursor + 1
 		}
-		pr = j.Input.PR.Number
-		if last != j.Generation {
-			last = j.Generation
-			workers.Add(1)
-			go func() {
-				defer workers.Done()
-				if err := c.run(j, emit); err != nil {
-					select {
-					case failures <- err:
-					default:
+		for {
+			j, err := c.admit(bytes.NewReader(pins), pr, limit)
+			if err != nil {
+				return err
+			}
+			pr = j.Input.PR.Number
+			if last != j.Generation {
+				last = j.Generation
+				workers.Add(1)
+				go func() {
+					defer workers.Done()
+					if err := c.run(j, emit); err != nil {
+						select {
+						case failures <- err:
+						default:
+						}
 					}
-				}
-			}()
+				}()
+			}
+			cursor = j.Population.Cursor
+			if limit < 0 || cursor < limit {
+				break
+			}
+			limit = cursor + 1
 		}
+		previousPins = pins
 		select {
 		case err := <-failures:
 			return err
