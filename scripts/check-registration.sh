@@ -64,17 +64,106 @@ jq '.document += " "' envelope > changed-envelope
 reject "${publish[@]}" < changed-envelope
 inspect | cmp first -
 
-jq '.capability = "pricing"' approved.json > narrow.json
+jq --arg prev "$approved" '{changes:[{predecessor:$prev, registration:(.capability = "pricing")}]}' approved.json > narrow.json
 sign publisher narrow.json
 "${publish[@]}" < envelope > new-receipt
 inspect | jq -e '.obligations == [] and .impact == "unknown"' >/dev/null
 jq '.capability = "pricing"' pr.json | "${discover[@]}" > matching
 jq -e --slurpfile r new-receipt --slurpfile old first '
-  .obligations == [$r[0] + {status:"unverified"}] and
+  .obligations == [$r[0].changes[0] + {status:"unverified"}] and
   .snapshotRevision != $old[0].snapshotRevision' matching >/dev/null
 for scope in "other/provider integration" "example/provider other-target"; do
   read -r provider target <<< "$scope"
   "${rv[@]}" discover --store state --provider "$provider" --target "$target" < pr.json |
     jq -e '.impact == "unknown" and .obligations == []' >/dev/null
 done
-echo 'Registration publication and provider PR discovery checks passed.'
+# Exercise a PR-1 store through its first update and through delayed retries.
+jq '{"sample-team/example/consumer/listing": .}' receipt > state/index.json
+inspect | cmp first -
+sign publisher approved.json
+"${publish[@]}" < envelope | cmp receipt -
+
+# Retire, redeliver an acknowledged create, then submit a previously unseen
+# update based on the old head. Neither delivery can restore the obligation.
+jq --arg prev "$approved" '{changes:[{predecessor:$prev,retire:true,registration:.}]}' approved.json > retire.json
+sign publisher retire.json
+"${publish[@]}" < envelope > retired
+inspect | cmp empty -
+sign publisher approved.json
+"${publish[@]}" < envelope | cmp receipt -
+inspect | cmp empty -
+sign publisher narrow.json
+reject "${publish[@]}" < envelope 2> conflict
+grep -F "$(jq -r .publicationRevision retired)" conflict
+inspect | cmp empty -
+
+jq --slurpfile old retired '{changes:[{predecessor:$old[0].publicationRevision,registration:.}]}' approved.json > restore.json
+sign publisher restore.json
+"${publish[@]}" < envelope > restored
+inspect > active
+jq -e --slurpfile r restored '.obligations == [$r[0].changes[0] + {status:"unverified"}]' active >/dev/null
+sign publisher retire.json
+"${publish[@]}" < envelope | cmp retired -
+inspect | cmp active -
+
+# Replace one check with two in one publication. A conflict in the last member
+# must preserve the first two members and must never be acknowledged.
+jq --slurpfile old restored '{changes:[
+  {predecessor:$old[0].publicationRevision,retire:true,registration:.},
+  {registration:(.id="first-page")},
+  {registration:(.id="continuation")}]}' approved.json > replacements.json
+jq --arg prev "$approved" '.changes[2].predecessor = $prev' replacements.json > invalid.json
+sign publisher invalid.json
+reject "${publish[@]}" < envelope
+inspect | cmp active -
+sign publisher replacements.json
+"${publish[@]}" < envelope > replaced
+inspect > split
+jq -e '[.obligations[].registration.id] == ["continuation","first-page"]' split >/dev/null
+"${publish[@]}" < envelope | cmp replaced -
+inspect | cmp split -
+
+# Synthetic succession walkthrough: the ordinary incoming key alone cannot
+# claim an active check. Its exact-revision grant stands in for the operator's
+# review of organizational attestation and incoming acceptance.
+ssh-keygen -q -t ed25519 -N '' -f incoming
+printf 'incoming/example/consumer %s\n' "$(cat incoming.pub)" >> allowed_signers
+jq --slurpfile prev replaced '{changes:[{originalOwner:.owner,predecessor:$prev[0].publicationRevision,
+  registration:(.id="first-page"|.owner="incoming"|.runner="incoming-ci")}]}' approved.json > handoff.json
+sign incoming handoff.json
+reject "${publish[@]}" < envelope
+inspect | cmp split -
+grant=$(sha256sum handoff.json | cut -d' ' -f1)
+printf 'handoff/%s %s\n' "$grant" "$(cat incoming.pub)" >> allowed_signers
+"${publish[@]}" < envelope > transferred
+inspect > after-transfer
+jq -e --slurpfile before split --arg grant "$grant" '
+  .obligations[0] == $before[0].obligations[0] and
+  (.obligations[1] | .originalOwner == "sample-team" and .registration.owner == "incoming" and
+    .registration.runner == "incoming-ci" and .registrationRevision == $grant and
+    .registration.disclosure == $before[0].obligations[1].registration.disclosure)
+' after-transfer >/dev/null
+jq -e '.obligations[1].registration.owner == "sample-team"' split >/dev/null
+# The outgoing publisher cannot reclaim the transferred identity by using its
+# original principal and the current predecessor. Scope survives restoration.
+jq --arg prev "$grant" '{changes:[{predecessor:$prev,registration:(.id="first-page")}]}' approved.json > reclaim.json
+sign publisher reclaim.json
+reject "${publish[@]}" < envelope
+inspect | cmp after-transfer -
+
+# Two independent CI jobs race on the same predecessor. Exactly one commits.
+for runner in ci-a ci-b; do
+  jq --arg runner "$runner" --slurpfile prev replaced '{changes:[
+    {predecessor:$prev[0].publicationRevision,registration:(.id="continuation"|.runner=$runner)}]}' approved.json > "$runner.json"
+  sign publisher "$runner.json"
+  cp envelope "$runner.envelope"
+done
+"${publish[@]}" < ci-a.envelope > ci-a.receipt 2> ci-a.error & first_pid=$!
+"${publish[@]}" < ci-b.envelope > ci-b.receipt 2> ci-b.error & second_pid=$!
+if wait "$first_pid"; then winner=ci-a; loser=ci-b; else winner=ci-b; loser=ci-a; fi
+if wait "$second_pid"; then test "$winner" = ci-b; else test "$winner" = ci-a; fi
+winning_revision=$(jq -er .publicationRevision "$winner.receipt")
+grep -F "$winning_revision" "$loser.error"
+test ! -s "$loser.receipt"
+inspect | jq -e --arg winner "$winner" --arg rev "$winning_revision"   '.obligations[0] | .registration.runner == $winner and .registrationRevision == $rev' >/dev/null
+echo 'Registration lifecycle, atomic replacement and manual succession checks passed.'

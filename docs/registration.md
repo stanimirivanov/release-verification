@@ -39,7 +39,36 @@ In this example, the SSH alias `rv-publish` connects to a restricted account or 
 /opt/rv registration publish --store /var/lib/rv --signers /etc/rv/allowed_signers
 ```
 
-A successful receipt identifies the registration and the SHA-256 of the approved document. Validation or signature errors exit nonzero, emit no receipt and leave the previous publication active. Keep the store between jobs. This slice accepts replacement from the scoped signer. Predecessor checks and retirement are tracked in issue #19.
+A successful receipt identifies the registration and the SHA-256 of the approved document. Validation or signature errors exit nonzero, emit no receipt and leave the previous publication active. Keep the store between jobs. A bare registration creates an obligation. To replace a registration, publish a change naming its acknowledged predecessor.
+
+## Update, retire and restore
+
+Keep the signed document and its receipt. Use the same preview, signature and publication commands for a change set. For example, prepare a retirement document from the original receipt:
+
+```sh
+jq '{changes: [{registration, predecessor: .registrationRevision, retire: true}]}' receipt.json > retire.json
+```
+
+A change set returns a publication revision and a receipt per member in input order. All members share the SHA-256 of the signed document. Identify each registration by its original owner, consumer repository and stable ID. Each existing identity requires its own current predecessor, including a retired one. Omit the predecessor only when creating an identity. A stale predecessor returns the current revision on stderr. Reconcile and approve a new document before retrying a conflicting edit.
+
+Retirement keeps the head and its full registration in history and removes the obligation from discovery. To restore the original behavior, sign a **new** change naming the retirement revision:
+
+```sh
+jq '{changes: [.changes[0] | {registration, predecessor: .registrationRevision}]}' retired-receipt.json > restore.json
+```
+
+An exact redelivery by an authorized signer returns its original receipt even after subsequent changes. It leaves the current population unchanged. For a split, place the retirement and the two new registrations in one `changes` array. Use one owner, one entry per identity, and a signing key authorized for every included consumer repository. If any member fails, publication has no effect. All successfully validated members become visible in one index replacement.
+
+### Manual ownership handoff
+
+1. Keep the current check active. Record the outgoing owner's proposal against its exact current revision. If the team has dissolved, retain the service-ownership authority's dated succession attestation naming the successor in place of outgoing approval. During an unresolved handoff keep valid observations and mark a missing runner result unverified. A release exception grants no authority to retire the registration.
+2. Prepare a single-change document. Set `originalOwner` on the change to the registration's founding owner, `predecessor` to the current revision, and `registration.owner` and `registration.runner` to their incoming values. Keep the consumer repository, ID, assertion, disclosure scope and other registration fields unchanged. The incoming team accepts the exact document, designates its publisher and runner, and signs it.
+3. The registry operator checks the two approvals (or attestation and incoming acceptance), records the signed document digest with the decision, and binds the incoming key to both its normal scoped principal and the literal principal `handoff/<document-sha256>` in the allowed-signers file. Use the SHA-256 of the exact document bytes. Restrict this grant to that digest. Submit the signed envelope normally. A changed head requires renewed review of the new document.
+4. Check discovery against the receipt. Remove the one-document grant after acknowledgment. Future edits from the successor keep the same `originalOwner`. Keep the dated approval record with the operator's handoff records. Earlier reports and receipts retain their original owner. Historical capture permissions remain under their existing controls.
+
+### Existing registries
+
+Back up the index before upgrading all registry commands together. The new reader accepts the previous current-only index, seeds history with its receipts, and writes the new history format on the next accepted change. Older superseded receipts were never stored by the previous version. Use retained CI artifacts for those earlier reports. The old binary cannot read the upgraded index. A rollback requires the matching backup and reconciliation of any publications accepted since the backup.
 
 ## Provider PR discovery
 
