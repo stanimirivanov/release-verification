@@ -64,11 +64,23 @@ type Exchange struct {
 // page. An empty collection is a valid intermediate response.
 func Observe(ctx context.Context, endpoint string) ([]Exchange, error) {
 	var trace []Exchange
+	err := walkPages(ctx, endpoint, func(exchange Exchange, _ page) bool {
+		trace = append(trace, exchange)
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return trace, nil
+}
+
+// A visitor returns false when its consumer has finished reading.
+func walkPages(ctx context.Context, endpoint string, visit func(Exchange, page) bool) error {
 	seen := map[string]bool{}
 	cursor := ""
 	for {
 		if seen[cursor] {
-			return nil, fmt.Errorf("repeated cursor %q", cursor)
+			return fmt.Errorf("repeated cursor %q", cursor)
 		}
 		seen[cursor] = true
 		q := url.Values{"category": {"selected"}}
@@ -77,31 +89,33 @@ func Observe(ctx context.Context, endpoint string) ([]Exchange, error) {
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/items?"+q.Encode(), nil)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if resp.StatusCode != 200 {
-			return nil, fmt.Errorf("%s: %s", req.URL, resp.Status)
+			return fmt.Errorf("%s: %s", req.URL, resp.Status)
 		}
 		var p page
 		if err := json.Unmarshal(body, &p); err != nil {
-			return nil, err
+			return err
 		}
 		if p.Items == nil {
-			return nil, fmt.Errorf("%s: missing items array", req.URL)
+			return fmt.Errorf("%s: missing items array", req.URL)
 		}
-		trace = append(trace, Exchange{req.URL.String(), cursor, resp.StatusCode, body})
+		if !visit(Exchange{req.URL.String(), cursor, resp.StatusCode, body}, p) {
+			return nil
+		}
 		cursor = p.Next
 		if cursor == "" {
-			return trace, nil
+			return nil
 		}
 	}
 }
