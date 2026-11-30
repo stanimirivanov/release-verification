@@ -32,13 +32,19 @@ func fileDigest(t *testing.T, path string) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
-func startProvider(t *testing.T, ctx context.Context, variant string) (endpoint, digest string) {
+func buildVariant(t *testing.T, ctx context.Context, command, variant string) string {
 	t.Helper()
-	binary := filepath.Join(t.TempDir(), "catalog")
-	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-X main.variant="+variant, "-o", binary, "../cmd/catalog")
+	binary := filepath.Join(t.TempDir(), command)
+	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-X main.variant="+variant, "-o", binary, "../cmd/"+command)
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v: %s", err, output)
 	}
+	return binary
+}
+
+func startProvider(t *testing.T, ctx context.Context, variant string) (endpoint, digest string) {
+	t.Helper()
+	binary := buildVariant(t, ctx, "catalog", variant)
 	cmd := exec.CommandContext(ctx, binary, "-listen", "127.0.0.1:0")
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
