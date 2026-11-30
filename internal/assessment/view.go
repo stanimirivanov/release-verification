@@ -16,9 +16,10 @@ type row struct {
 	Consumer, Owner, Expected, ConsumerRevision, AssertionRevision, RegistrationRevision, ReusedFrom string
 	Status, Gap                                                                                      string
 	Observations                                                                                     []string
+	Replay                                                                                           *replayReference `json:",omitempty"`
 }
 
-func visibleRows(pop registration.Population, reports []*live.Report) []row {
+func visibleRows(pop registration.Population, reports []*live.Report, replay *paginationReplay) []row {
 	rows := []row{}
 	for i, item := range pop.Obligations {
 		reg := item.Registration
@@ -46,6 +47,7 @@ func visibleRows(pop registration.Population, reports []*live.Report) []row {
 				r.ReusedFrom = report.Request.Snapshot
 			}
 			r.Status = report.Finding
+			r.Replay = replay.forFinding(item, report)
 			if r.Status == "unresolved" {
 				r.Status = "unverified"
 				r.Gap = report.Reason
@@ -154,6 +156,9 @@ func surfaces(rows []row, p publication, pop registration.Population, input live
 			if field[1] != "" {
 				fmt.Fprintf(&detail, "- %s: %s\n", field[0], code(field[1]))
 			}
+		}
+		if r.Replay != nil {
+			fmt.Fprintf(&detail, "- [Pinned pagination replay artifact](%s) · Bundle SHA-256 %s · [Consumer CI input](pagination-replay.json)\n", r.Replay.url(), code(r.Replay.BundleSHA))
 		}
 		for _, value := range r.Observations {
 			fmt.Fprintf(&detail, "- Observed %s\n", code(value))

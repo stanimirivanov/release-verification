@@ -24,7 +24,8 @@ archive() {
   if [[ -n $parent && $(gh api "$api/git/commits/$parent" --jq .message) == "Publish consumer assessment $revision" ]]; then
     commit=$parent
   else
-    jq '{tree:[{path:"assessment.md",mode:"100644",type:"blob",content:.detail}]}' "$tmp/view" > "$tmp/tree"
+    jq '{tree:([{path:"assessment.md",mode:"100644",type:"blob",content:.detail}] +
+      (if .replay then [{path:"pagination-replay.json",mode:"100644",type:"blob",content:(.replay|tojson)}] else [] end))}' "$tmp/view" > "$tmp/tree"
     tree=$(gh api "$api/git/trees" --input "$tmp/tree" --jq .sha)
     jq -n --arg tree "$tree" --arg parent "$parent" --arg rev "$revision" \
       '{message:("Publish consumer assessment "+$rev),tree:$tree,parents:([$parent]|map(select(length>0)))}' > "$tmp/commit"

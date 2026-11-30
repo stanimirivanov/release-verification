@@ -1,5 +1,7 @@
 name: Catalog provider conformance
 on: [pull_request, workflow_dispatch]
+env:
+  CGO_ENABLED: "0"
 permissions:
   contents: read
   actions: read
@@ -8,13 +10,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     outputs:
-      artifact_id: ${{ steps.upload.outputs.artifact-id }}
-      sha256: ${{ steps.publish.outputs.sha256 }}
+      assessment_artifact_id: ${{ steps.assessment.outputs.artifact-id }}
       producer_run: ${{ steps.publish.outputs.producer_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
@@ -32,7 +34,6 @@ jobs:
           OUT: ${{ runner.temp }}/catalog-evidence
         run: |
           scripts/provider-pagination.sh "$OUT"
-          scripts/check-pagination-controls.sh "$OUT/run-3" "$OUT/controls"
           cat "$OUT/run-3/summary.md" >> "$GITHUB_STEP_SUMMARY"
           echo "sha256=$(jq -er .bundleSHA256 "$OUT/run-3/pagination-case.json")" >> "$GITHUB_OUTPUT"
           echo "producer_run=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
@@ -43,15 +44,39 @@ jobs:
           name: catalog-provider-evidence
           path: ${{ runner.temp }}/catalog-evidence
           if-no-files-found: error
-      - name: Show consumer rerun inputs
+      - name: Stage only sanitized replay inputs
+        run: |
+          source="$RUNNER_TEMP/catalog-evidence/run-3"
+          mkdir -p "$RUNNER_TEMP/replay-artifact/run-3"
+          cp "$source/pagination-case.json" "$source/${{ steps.publish.outputs.sha256 }}.tar.gz" "$RUNNER_TEMP/replay-artifact/run-3/"
+      - id: replay
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: catalog-pagination-replay
+          path: ${{ runner.temp }}/replay-artifact
+          if-no-files-found: error
+      - name: Render the published pagination finding
         env:
-          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
-          SHA256: ${{ steps.publish.outputs.sha256 }}
-        run: echo "Producer run \`$GITHUB_RUN_ID\`, artifact \`$ARTIFACT_ID\`, reduced bundle SHA-256 \`$SHA256\`." >> "$GITHUB_STEP_SUMMARY"
+          RV_PAGINATION_FIXTURE: ${{ runner.temp }}/catalog-evidence/run-3
+          RV_PAGINATION_PRODUCER: ${{ github.run_id }}
+          RV_PAGINATION_ARTIFACT: ${{ steps.replay.outputs.artifact-id }}
+          RV_PUBLISHED_DETAIL: ${{ runner.temp }}/pagination-assessment
+          RV_PILOT_PROVIDER: ${{ github.repository }}
+          RV_PILOT_PR: ${{ github.event.pull_request.number || 1 }}
+          RV_PILOT_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          scripts/check-registered-live.sh
+          scripts/check-pagination-controls.sh "$RV_PAGINATION_FIXTURE" "$RUNNER_TEMP/replay-controls" "$RV_PUBLISHED_DETAIL/pagination-replay.json"
+          cat "$RV_PUBLISHED_DETAIL/assessment.md" >> "$GITHUB_STEP_SUMMARY"
+      - id: assessment
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: catalog-pagination-assessment
+          path: ${{ runner.temp }}/pagination-assessment
+          if-no-files-found: error
   consumer:
     needs: verify
     uses: ./.github/workflows/consumer-pagination.yml
     with:
       producer_run: ${{ needs.verify.outputs.producer_run }}
-      artifact_id: ${{ needs.verify.outputs.artifact_id }}
-      sha256: ${{ needs.verify.outputs.sha256 }}
+      assessment_artifact_id: ${{ needs.verify.outputs.assessment_artifact_id }}

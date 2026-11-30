@@ -15,6 +15,7 @@ for client in "${clients[@]}"; do
 done
 assess_check="$PWD/scripts/check-provider-assessment.sh"
 history_check="$PWD/scripts/check-assessment-history.sh"
+published_check="$PWD/scripts/check-published-pagination.sh"
 cd "$work"
 provider=${RV_PILOT_PROVIDER:-m1/catalog}
 sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -25,6 +26,10 @@ for client in "${clients[@]}"; do
   jq -n --arg provider "$provider" --arg c "m1/$client" --arg rev "$(sha "$client")" --arg a "$(sha runner)" '{
     owner:"demo",consumer:$c,consumerRevision:$rev,id:"listing",assertion:"retrieves B",assertionRevision:$a,
     runner:"listing-ci",provider:$provider,target:"pilot",disclosure:{audience:[("github:"+$provider)],fields:["outcome","consumer","owner","revisions","assertion","output.itemIDs"]}}' > registration.json
+  if [[ $client == storefront-original && -n ${RV_PAGINATION_FIXTURE:-} ]]; then
+    jq '.disclosure.fields += ["replay"]' registration.json > next
+    mv next registration.json
+  fi
   ssh-keygen -q -Y sign -n rv-registration-v1 -f key < registration.json > sig
   jq -n --rawfile document registration.json --rawfile signature sig '{document:$document,signature:$signature}' |
     ./rv registration publish --store state --signers signers >/dev/null
@@ -51,6 +56,11 @@ for client in "${clients[@]}"; do
   fi
   jq -c '{consumer:.request.receipt.registration.consumer,finding,observations:[.attempts[].output.itemIDs]}' "$client.report"
 done
+
+if [[ -n ${RV_PAGINATION_FIXTURE:-} ]]; then
+  "$published_check" "$provider"
+  exit
+fi
 
 "$assess_check" "$provider"
 "$history_check" "$provider"
