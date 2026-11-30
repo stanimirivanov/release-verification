@@ -2,29 +2,45 @@ name: Consumer pagination replay
 on:
   workflow_dispatch:
     inputs:
+      assessment_detail:
+        description: Commit-pinned assessment.md URL (select the pinned runner revision when dispatching)
+        type: string
+        required: false
       producer_run:
-        description: Provider workflow run ID
+        description: Provider workflow run ID (legacy M1 replay)
         type: string
-        required: true
+        required: false
       artifact_id:
-        description: Catalog evidence artifact ID
+        description: Catalog evidence artifact ID (legacy M1 replay)
         type: string
-        required: true
+        required: false
+      assessment_artifact_id:
+        description: Published assessment artifact ID (use with producer_run)
+        type: string
+        required: false
       sha256:
         description: Published reduced bundle SHA-256
         type: string
-        required: true
+        required: false
   workflow_call:
     inputs:
+      assessment_detail:
+        type: string
+        required: false
       producer_run:
         type: string
         required: true
+      assessment_artifact_id:
+        type: string
+        required: false
       artifact_id:
         type: string
-        required: true
+        required: false
       sha256:
         type: string
-        required: true
+        required: false
+env:
+  CGO_ENABLED: "0"
 permissions:
   contents: read
   actions: read
@@ -35,6 +51,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
@@ -42,11 +59,22 @@ jobs:
         run: scripts/check-consumer-fetch.sh
       - name: Fetch the published case and replay with providers offline
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ (github.event_name == 'workflow_dispatch' && inputs.assessment_detail != '' && secrets.REPLAY_READ_TOKEN) || github.token }}
+          ASSESSMENT_DETAIL: ${{ inputs.assessment_detail }}
+          ASSESSMENT_ARTIFACT_ID: ${{ inputs.assessment_artifact_id }}
           PRODUCER_RUN: ${{ inputs.producer_run }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           SHA256: ${{ inputs.sha256 }}
         run: scripts/consumer-pagination.sh "$RUNNER_TEMP/consumer"
+      - name: Verify the published failure and passing controls
+        if: inputs.assessment_detail != '' || inputs.assessment_artifact_id != ''
+        run: |
+          jq -e '
+            .status=="verified" and .replayAgreement=="agreed" and .providerConformance=="not evaluated" and
+            .liveFinding=="newly exposed failure" and
+            ([.findings[] | [.consumer,.finding]] | sort) ==
+            [["catalog-export","passed"],["storefront-corrected","passed"],["storefront-original","newly exposed failure"]]
+          ' "$RUNNER_TEMP/consumer/shared-regression.json"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

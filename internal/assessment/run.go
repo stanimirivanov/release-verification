@@ -20,16 +20,17 @@ import (
 )
 
 type publication struct {
-	Generation int    `json:"generation"`
-	Assessment string `json:"assessment"`
-	Step       int    `json:"step"`
-	Target     string `json:"target"`
-	Repository string `json:"repository"`
-	PR         int    `json:"pr"`
-	Head       string `json:"head"`
-	Revision   string `json:"revision"`
-	Summary    string `json:"summary"`
-	Detail     string `json:"detail"`
+	Generation int              `json:"generation"`
+	Assessment string           `json:"assessment"`
+	Step       int              `json:"step"`
+	Target     string           `json:"target"`
+	Repository string           `json:"repository"`
+	PR         int              `json:"pr"`
+	Head       string           `json:"head"`
+	Revision   string           `json:"revision"`
+	Summary    string           `json:"summary"`
+	Detail     string           `json:"detail"`
+	Replay     *replayReference `json:"replay,omitempty"`
 }
 
 func Run(args []string, in io.Reader, out io.Writer) error {
@@ -188,7 +189,7 @@ func (c coordinator) run(j job, emit func(publication) error) error {
 	}
 	var previous string
 	for completed := 0; ; completed++ {
-		page := render(pop, input, results, j.ID)
+		page := render(pop, input, results, j.ID, j.Replay)
 		page.Generation = j.Generation
 
 		page.Target = c.target
@@ -215,8 +216,8 @@ func (c coordinator) run(j job, emit func(publication) error) error {
 	}
 }
 
-func render(pop registration.Population, input live.Input, results []*live.Report, assessment string) publication {
-	rows := visibleRows(pop, results)
+func render(pop registration.Population, input live.Input, results []*live.Report, assessment string, replay *paginationReplay) publication {
+	rows := visibleRows(pop, results, replay)
 	// Bind the public revision to its precise scope, build pins and disclosed evidence.
 	raw, _ := json.Marshal(struct {
 		Population, Base, Baseline, Candidate, Assessment string
@@ -225,6 +226,11 @@ func render(pop registration.Population, input live.Input, results []*live.Repor
 	revision := fmt.Sprintf("%x", sha256.Sum256(raw))
 	p := publication{Assessment: assessment, Repository: pop.Provider, PR: pop.PR.Number, Head: pop.PR.Head, Revision: revision}
 	for _, row := range rows {
+		if row.Replay != nil {
+			ref := *row.Replay
+			ref.AssessmentRevision = revision
+			p.Replay = &ref
+		}
 		if row.Status != "pending" {
 			p.Step++
 		}

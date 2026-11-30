@@ -46,14 +46,15 @@ func responseSchema(t *testing.T, dir string) *jsonschema.Schema {
 }
 
 type replayCell struct {
-	Consumer    string          `json:"consumer"`
-	ConsumerSHA string          `json:"consumerSHA256"`
-	Provider    string          `json:"simulatedProvider"`
-	ProviderSHA string          `json:"capturedProviderSHA256"`
-	Endpoint    string          `json:"microcksEndpoint"`
-	Output      *ConsumerOutput `json:"output"`
-	Error       string          `json:"error,omitempty"`
-	Agrees      bool            `json:"agreesWithLive"`
+	AssertionOutcome string          `json:"assertionOutcome,omitempty"`
+	Consumer         string          `json:"consumer"`
+	ConsumerSHA      string          `json:"consumerSHA256"`
+	Provider         string          `json:"simulatedProvider"`
+	ProviderSHA      string          `json:"capturedProviderSHA256"`
+	Endpoint         string          `json:"microcksEndpoint"`
+	Output           *ConsumerOutput `json:"output"`
+	Error            string          `json:"error,omitempty"`
+	Agrees           bool            `json:"agreesWithLive"`
 }
 
 type replayEvidence struct {

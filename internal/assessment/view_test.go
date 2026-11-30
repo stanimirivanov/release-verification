@@ -14,7 +14,7 @@ func TestAudienceAndFieldProjection(t *testing.T) {
 	pop := registration.Population{SnapshotRevision: "population", Snapshot: registration.Snapshot{Provider: "example/api", Obligations: []registration.Obligation{{Receipt: registration.Receipt{Registration: reg}}}}}
 	result := &live.Report{Finding: "newly exposed failure", Attempts: []live.Attempt{{Side: "candidate", ID: "private-attempt", Output: map[string]any{"items": []any{"B"}, "capture": "https://example.test/private-capture", "nested": map[string]any{"token": "private-token"}}}}}
 	renderPage := func() string {
-		page := render(pop, live.Input{}, []*live.Report{result}, "assessment")
+		page := render(pop, live.Input{}, []*live.Report{result}, "assessment", nil)
 		data, err := json.Marshal(page)
 		if err != nil {
 			t.Fatal(err)
@@ -44,7 +44,7 @@ func TestAudienceAndFieldProjection(t *testing.T) {
 }
 
 func TestEmptyPopulationIsUnknown(t *testing.T) {
-	page := render(registration.Population{}, live.Input{}, nil, "assessment")
+	page := render(registration.Population{}, live.Input{}, nil, "assessment", nil)
 	for _, surface := range []string{page.Summary, page.Detail} {
 		if !strings.Contains(surface, "No registered consumers. Consumer impact unknown.") {
 			t.Fatal(surface)

@@ -49,3 +49,35 @@ for mode in forbidden outage; do
   [[ ! -e $tmp/replayed && $(wc -l < "$tmp/calls") == "$expected" ]]
   jq -e '.status == "incomplete" and .stage == "artifact retrieval"' "$tmp/output/shared-regression.json" >/dev/null
 done
+
+# A reader may see the live finding but lack access to the replay artifact.
+live_revision=$(printf 'b%.0s' {1..64})
+runner=$(git rev-parse HEAD)
+case_sha=$(sha256sum "$tmp/run-3/pagination-case.json" | cut -d' ' -f1)
+jq -n --arg bundle "$SHA256" --arg revision "$live_revision" --arg runner "$runner" --arg case "$case_sha" '
+  {repository:"example/private",producerRun:"12",artifactID:"34",bundleSHA256:$bundle,caseSHA256:$case,
+    runnerRevision:$runner,assessmentRevision:$revision,liveFinding:"newly exposed failure"}
+' > "$tmp/reference"
+cat > "$tmp/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+case "$2" in
+  repos/example/provider/contents/pagination-replay.json?ref=*)
+    cat "$STUB_DIR/reference" ;;
+  repos/example/private/actions/artifacts/34)
+    if [[ $MODE == restricted ]]; then echo 'gh: HTTP 403' >&2; exit 1; fi
+    printf '{"name":"catalog-pagination-replay","expired":false,"workflow_run":{"id":12}}' ;;
+  repos/example/private/actions/artifacts/34/zip)
+    cat "$STUB_DIR/artifact.zip" ;;
+  *) exit 2 ;;
+esac
+STUB
+export ASSESSMENT_DETAIL="https://github.com/example/provider/blob/$runner/assessment.md"
+if MODE=restricted scripts/consumer-pagination.sh "$tmp/output"; then exit 1; fi
+[[ ! -e $tmp/replayed ]]
+jq -e --arg rev "$live_revision" '
+  .status=="incomplete" and .replayAgreement=="unavailable" and
+  .assessmentRevision==$rev and .liveFinding=="newly exposed failure"
+' "$tmp/output/shared-regression.json" >/dev/null
+MODE=authorized scripts/consumer-pagination.sh "$tmp/output"
+[[ -e $tmp/replayed ]]

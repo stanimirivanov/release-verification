@@ -23,6 +23,7 @@ type admission struct {
 }
 type job struct {
 	admission
+	Replay     *paginationReplay `json:",omitempty"`
 	Input      live.Input
 	Population registration.Population
 	Scenarios  map[string]live.Scenario
@@ -49,6 +50,7 @@ func (c coordinator) admit(r io.Reader, expectedPR, cursor int) (job, error) {
 	var pins struct {
 		live.Input
 		Scenarios map[string]live.Scenario `json:"scenarios,omitempty"`
+		Replay    *paginationReplay        `json:"paginationReplay,omitempty"`
 	}
 	d := json.NewDecoder(r)
 	d.DisallowUnknownFields()
@@ -86,7 +88,7 @@ func (c coordinator) admit(r io.Reader, expectedPR, cursor int) (job, error) {
 	if err != nil {
 		return job{}, err
 	}
-	j := job{Input: pins.Input, Population: pop, root: root, Scenarios: map[string]live.Scenario{}}
+	j := job{Input: pins.Input, Replay: pins.Replay, Population: pop, root: root, Scenarios: map[string]live.Scenario{}}
 	for _, item := range pop.Obligations {
 		if scenario, ok := pins.Scenarios[item.Identity()]; ok {
 			j.Scenarios[item.Identity()] = scenario
@@ -96,6 +98,9 @@ func (c coordinator) admit(r io.Reader, expectedPR, cursor int) (job, error) {
 		}
 	}
 	id := hash([]any{j.Input, j.Scenarios, pop.SnapshotRevision})
+	if j.Replay != nil {
+		id = hash([]any{id, j.Replay})
+	}
 	j.admission = previous
 	j.Cursor = pop.Cursor
 	j.Pins = pinsID

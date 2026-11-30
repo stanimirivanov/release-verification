@@ -4,7 +4,12 @@ fixture=${1:?supply published case directory}
 out=${2:?supply controls directory}
 sha=$(jq -er .bundleSHA256 "$fixture/pagination-case.json")
 mkdir -p "$out"
-for control in missing-result wrong-digest broken-import; do
+if [[ -n ${3:-} ]]; then
+  RV_ASSESSMENT_REVISION=$(jq -er .assessmentRevision "$3")
+  RV_LIVE_FINDING=$(jq -er .liveFinding "$3")
+  export RV_ASSESSMENT_REVISION RV_LIVE_FINDING
+fi
+for control in missing-result wrong-digest broken-import replay-disagreement; do
   dir="$out/$control"
   mkdir "$dir"
   cp "$fixture/pagination-case.json" "$dir/"
@@ -13,6 +18,10 @@ for control in missing-result wrong-digest broken-import; do
   case "$control" in
     missing-result)
       jq 'del(.live[0].candidate.output)' "$fixture/pagination-case.json" > "$dir/pagination-case.json"
+      cp "$bundle" "$dir/fixture.tar.gz"
+      ;;
+    replay-disagreement)
+      jq '.live[] |= if .consumer=="storefront-original" then .baseline.output.requestedCursors+=["C"] else . end'         "$fixture/pagination-case.json" > "$dir/pagination-case.json"
       cp "$bundle" "$dir/fixture.tar.gz"
       ;;
     wrong-digest)
@@ -35,9 +44,15 @@ for control in missing-result wrong-digest broken-import; do
     exit 1
   fi
   jq -e '.status=="incomplete"' "$dir/shared-regression.json" >/dev/null
+  if [[ -n ${3:-} ]]; then
+    jq -e --arg revision "$RV_ASSESSMENT_REVISION" --arg finding "$RV_LIVE_FINDING" '
+      .liveFinding==$finding and .assessmentRevision==$revision and .providerConformance=="not evaluated"
+    ' "$dir/shared-regression.json" >/dev/null
+  fi
   case "$control" in
     missing-result) jq -e '.findings[]|select(.consumer=="storefront-original" and .finding=="incomplete")' "$dir/shared-regression.json" >/dev/null ;;
     wrong-digest) grep -q 'bundle digest mismatch' "$dir/replay.log" ;;
+    replay-disagreement) jq -e '.replayAgreement=="disagreed"' "$dir/shared-regression.json" >/dev/null ;;
     broken-import) grep -q 'import candidate.har:' "$dir/replay.log" ;;
   esac
 done

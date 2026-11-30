@@ -150,7 +150,7 @@ rv assess --store /var/lib/rv --provider "$PROVIDER_REPO" --target integration \
   scripts/publish-provider-assessment.sh "$PROVIDER_REPO" "$PR_NUMBER" "$HEAD_SHA"
 ```
 
-The GitHub publisher posts a summary comment on the named provider PR and edits that comment as evidence arrives. It creates a Markdown detail page for each revision in the same repository. GitHub renders the page at a commit permalink. The reserved branch `rv-assessments/pr-<number>` keeps those commits reachable. Each commit tree contains only the disclosed page. Subsequent invocations reuse the publisher’s summary for the same provider PR and target. Detail for late evidence is archived even after the PR has advanced.
+The GitHub publisher posts a summary comment on the named provider PR and edits that comment as evidence arrives. It creates a Markdown detail page for each revision in the same repository. GitHub renders the page at a commit permalink. The reserved branch `rv-assessments/pr-<number>` keeps those commits reachable. Each commit tree contains the disclosed page and any authorized replay reference. Subsequent invocations reuse the publisher’s summary for the same provider PR and target. Detail for late evidence is archived even after the PR has advanced.
 
 Use a trusted version of the publisher, reviewed CI build receipts and an authenticated channel from the registry coordinator. The publisher needs repository contents and PR comment write permissions. Keep its credential on the publishing side of the pipe, separate from consumer runners. Share a persistent, flock-capable publisher directory across invocations (set `RV_PUBLISH_STATE_DIR`). Each page update takes a short per-PR lock. The adapter reads the actual GitHub head and the generation and progress recorded in the existing comment before moving its link. Configure `RV_PUBLISHER_LOGIN` for GitHub App tokens that cannot call the authenticated-user endpoint. Branch updates are fast-forward only. A read-only fork build can supply evidence through a trusted handoff.
 
@@ -191,3 +191,33 @@ A PR and its linked page have the readership of the entire provider repository. 
 | `output.<key>` | The named observed output field on each side, limited to scalars or arrays of scalars |
 
 The existing pagination field names `itemIDs` and `requestedCursors` are also accepted as exact output grants. Repository scope, provider build identities, assessment revision and population revision identify the report itself. Both surfaces read the same projection. Raw attempt IDs, configuration, captures and runner payloads stay in private storage. The publisher never uploads the private evidence directory. The provider CI pilot exercises this path with synthetic registrations and holds the third runner until the confirmed break and passing control are visible.
+
+### Replay the published pagination finding
+
+The M1 pagination adapter accepts an optional `paginationReplay` attachment in the trusted
+`rv assess` request. The adapter checks the pinned registration revision, consumer binary,
+both provider artifacts, live outputs and seeded scenario before attaching the pin to the
+original Storefront finding. An invalid or absent attachment leaves the live comparison
+available. The provider workflow shows how to derive the attachment from the verified case
+and the replay upload receipt in `scripts/check-published-pagination.sh`.
+
+For the provider repository audience, the registration must allow both `outcome` and
+`replay` to show the replay reference. The latter authorizes disclosure of the locator and
+pins. GitHub enforces artifact access separately. Put the replay artifact in a repository
+whose readership is approved for the sanitized fixture and its case file. The replay
+artifact contains those two files. No raw attempts or captures are embedded in the web detail.
+
+Follow the **Consumer CI input** link from the assessment detail to see the pinned runner
+revision. Dispatch **Consumer pagination replay** with the commit-pinned `assessment.md`
+URL as `assessment_detail` and select a ref at that runner revision. The CI token needs
+contents read on the detail repository and Actions read on the artifact repository. For a
+manual cross-repository replay, configure an appropriately scoped `REPLAY_READ_TOKEN` in
+the consumer repository. The pilot also exercises the reusable workflow with the assessment
+artifact from the same provider run.
+
+The consumer entry point verifies artifact identity and both SHA-256 pins before executing
+the shared assertion against two fresh Microcks instances. It reports replay agreement,
+the outcomes of individual consumer assertions, and provider conformance separately.
+Replay never starts either live provider and reports provider conformance as unevaluated.
+An unavailable bundle, failed import or disagreement yields an incomplete replay report
+linked to the original assessment. The live finding remains on its original report.

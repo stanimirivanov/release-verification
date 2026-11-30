@@ -70,11 +70,16 @@ func TestPublishedPagination(t *testing.T) {
 	}
 	out := os.Getenv("RV_EVIDENCE_DIR")
 	report := struct {
-		Status   string         `json:"status"`
-		CaseSHA  string         `json:"caseSHA256,omitempty"`
-		Evidence replayEvidence `json:"replay"`
-		Findings []caseRow      `json:"findings,omitempty"`
-	}{Status: "incomplete"}
+		AssessmentRevision  string         `json:"assessmentRevision,omitempty"`
+		LiveFinding         string         `json:"liveFinding,omitempty"`
+		ReplayAgreement     string         `json:"replayAgreement"`
+		ProviderConformance string         `json:"providerConformance"`
+		Status              string         `json:"status"`
+		CaseSHA             string         `json:"caseSHA256,omitempty"`
+		Evidence            replayEvidence `json:"replay"`
+		Findings            []caseRow      `json:"findings,omitempty"`
+	}{Status: "incomplete", ReplayAgreement: "unavailable", ProviderConformance: "not evaluated",
+		AssessmentRevision: os.Getenv("RV_ASSESSMENT_REVISION"), LiveFinding: os.Getenv("RV_LIVE_FINDING")}
 	defer func() { writeReport(t, out, "shared-regression.json", report) }()
 	bundle, err := os.ReadFile(path)
 	if err != nil {
@@ -105,9 +110,19 @@ func TestPublishedPagination(t *testing.T) {
 	var agreed, complete bool
 	report.Evidence, agreed = replayMatrix(t, bundle, c.Live, binaries)
 	report.Findings, complete = findings(c, report.Evidence)
+	for _, cell := range report.Evidence.Cells {
+		if cell.Error == "" && !cell.Agrees {
+			report.ReplayAgreement = "disagreed"
+		}
+	}
+	for i := range report.Evidence.Cells {
+		cell := &report.Evidence.Cells[i]
+		cell.AssertionOutcome = PaginationAssertion(cell.Output)
+	}
 	if !agreed || !complete {
 		t.Fatal("incomplete: replay differs from published case")
 	}
+	report.ReplayAgreement = "agreed"
 	report.Status = "verified"
 }
 
