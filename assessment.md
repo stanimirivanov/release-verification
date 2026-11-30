@@ -1,12 +1,12 @@
 # Consumer impact for PR #28
 
-1 newly broken · 1 passed · 1 pending
+1 newly broken · 1 passed · 1 unverified
 
 Newly broken: <code>m1/storefront-original</code>
 
 Target <code>pilot</code> · Counts cover disclosed consumer revisions.
 
-Assessment <code>0fb05265c6dc7368280ef9a6c85ded9e0e7e61ccaad215ab6d7e45caea4107c9</code> · Population <code>fc2510dbd338f223abac542544554b82b761ec90e8dc0ae02315a537928f44bd</code>
+Assessment <code>19fed1d8e9511df2259f8426ea4d05facafb8bb2314d613e4fb510b614040f66</code> · Population <code>fc2510dbd338f223abac542544554b82b761ec90e8dc0ae02315a537928f44bd</code>
 
 Provider <code>stanimirivanov/release-verification</code> · Target <code>pilot</code>
 
@@ -25,13 +25,14 @@ Provider <code>stanimirivanov/release-verification</code> · Target <code>pilot<
 - Observed <code>baseline: itemIDs=&#91;&#34;B&#34;&#93;</code>
 - Observed <code>candidate: itemIDs=&#91;&#34;B&#34;&#93;</code>
 
-### pending · <code>m1/storefront-corrected</code>
+### unverified · <code>m1/storefront-corrected</code>
 
 - Owner: <code>demo</code>
 - Expected: <code>retrieves B</code>
 - Consumer revision: <code>c402daa7ec382c4d890795887ca4dce2d7b0d794824cc19c3d38bbb8a0dd1f1b</code>
 - Assertion revision: <code>331f5a6dff4587031ce0af5d4fb47d09027190aafb57d1c733488a234343b7d9</code>
 - Registration revision: <code>04cd689b60ef71816141074a2f174b2db9c575daab55d48a3626bd586a285043</code>
+- Missing evidence: <code>missing completed live attempt</code>
 
 ### newly exposed failure · <code>m1/storefront-original</code>
 
