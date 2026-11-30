@@ -1,28 +1,35 @@
 # Consumer impact for PR #29
 
-1 newly broken
-
-Newly broken: <code>m1/storefront-original</code>
+1 passed · 1 pending
 
 Target <code>pilot</code> · Counts cover disclosed consumer revisions.
 
-Assessment <code>ffcd9d0968c8b87c0ce9dadc8588c5448cbe073c7ef5d5bb807d0be93aeaa8d5</code> · Population <code>24afabb563e01726382568db4cbcdd6dfdf37d4dbc4920e8ba8223d66a2ad7b1</code>
+Assessment <code>b0434062d09304cd0225b06bfce5c69e57f3c897eca561a8ec27ae9e70ce97bb</code> · Population <code>659621f849f14d484082be766152bc96f39a9425c859b9527c4f0d3f9fc2a166</code>
 
 Provider <code>stanimirivanov/release-verification</code> · Target <code>pilot</code>
 
 | Live build | Source revision | Artifact SHA-256 |
 | --- | --- | --- |
 | Baseline | <code>03149cbe68aed7344d331c39526f11c6b08a7ddd</code> | <code>4b8b6a5d3072fac6f0b8521956a718d2e37de2f2b5e0cdd2d04204a4666803ea</code> |
-| Candidate | <code>a3e33be9af705f498e0ad132489bbdc3d9ff2425</code> | <code>d96d0e2f4a5ead9aa31741ac1d21f305ecda576bb71016cd6b7624727bbd5b34</code> |
+| Candidate | <code>e1384ca55dbdffd396d08071d05a013eef256be7</code> | <code>4b8b6a5d3072fac6f0b8521956a718d2e37de2f2b5e0cdd2d04204a4666803ea</code> |
 
-### newly exposed failure · <code>m1/storefront-original</code>
+### pending · <code>m1/catalog-export</code>
+
+- Owner: <code>demo</code>
+- Expected: <code>retrieves B</code>
+- Consumer revision: <code>7f37612e15a3cbc0454427b5110309ab3f1243d0b0bf791341d68ccbf2d15dcf</code>
+- Assertion revision: <code>739f6dcd6f5d35e616b19faefebaa6c859d7f2b1bacedc83ac8289fbdb2d4ca7</code>
+- Registration revision: <code>8351a0880b2f31c2b4eadb1e64f8ef3400b1c49a8aaba1982a68360a8531fb6d</code>
+
+### passed · <code>m1/storefront-original</code>
 
 - Owner: <code>demo</code>
 - Expected: <code>retrieves B</code>
 - Consumer revision: <code>69a38827ed7f7f336e57ae699f396d95b33632631b72bce6a048785fc1a68154</code>
 - Assertion revision: <code>739f6dcd6f5d35e616b19faefebaa6c859d7f2b1bacedc83ac8289fbdb2d4ca7</code>
 - Registration revision: <code>dc72c96c2a0888f078bbbeafbc58d619d270ec35a0f76dd0b5a13e868228da19</code>
+- Evidence reused from population: <code>65b1d1bebe8494d171d30eda5c5dcac2d3abb982600a125970d7e6a5fee99203</code>
 - Observed <code>baseline: itemIDs=&#91;&#34;B&#34;&#93;</code>
-- Observed <code>candidate: itemIDs=&#91;&#93;</code>
+- Observed <code>candidate: itemIDs=&#91;&#34;B&#34;&#93;</code>
 
 Raw attempts and captures are restricted.
