@@ -54,6 +54,16 @@ func TestCrashedConsumer(t *testing.T) {
 }
 
 func TestLiveConsumerImpact(t *testing.T) {
+	pairs, _, _ := runLiveMatrix(t)
+	if dir := os.Getenv("RV_EVIDENCE_DIR"); dir != "" {
+		writeReport(t, dir, "live-consumers.json", pairs)
+	}
+}
+
+func runLiveMatrix(t *testing.T) ([]livePair, map[string]string, [2]Capture) {
+	t.Helper()
+	var captures [2]Capture
+	binaries := map[string]string{}
 	var pairs []livePair
 	for _, tc := range []struct {
 		revision                         string
@@ -66,16 +76,25 @@ func TestLiveConsumerImpact(t *testing.T) {
 	} {
 		revision := tc.revision
 		binary := buildVariant(t, t.Context(), "catalog-client", revision)
+		binaries[revision] = binary
 		pair := livePair{
 			Consumer:    revision,
 			ConsumerSHA: fileDigest(t, binary),
 			Setup:       "fresh catalog process per attempt, seed A=other and B=selected, category=selected",
 			Expected:    []string{"B"},
 		}
-		for _, variant := range []string{"baseline", "candidate"} {
+		for i, variant := range []string{"baseline", "candidate"} {
 			var attempt liveAttempt
 			t.Run(revision+"/"+variant, func(t *testing.T) {
 				endpoint, sha := startProvider(t, t.Context(), variant)
+				if revision == "storefront-original" {
+					trace, err := Observe(t.Context(), endpoint)
+					if err != nil {
+						t.Fatal(err)
+					}
+					assertSequence(t, variant, trace)
+					captures[i] = Capture{variant, sha, digest(contractBytes), trace}
+				}
 				attempt = liveAttempt{Provider: variant, ProviderSHA: sha, Endpoint: endpoint}
 				out, err := runConsumer(t.Context(), binary, endpoint)
 				if err != nil {
@@ -104,16 +123,19 @@ func TestLiveConsumerImpact(t *testing.T) {
 		}
 		pairs = append(pairs, pair)
 	}
-	if dir := os.Getenv("RV_EVIDENCE_DIR"); dir != "" {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			t.Fatal(err)
-		}
-		data, err := json.MarshalIndent(pairs, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "live-consumers.json"), append(data, '\n'), 0644); err != nil {
-			t.Fatal(err)
-		}
+	return pairs, binaries, captures
+}
+
+func writeReport(t *testing.T, dir, name string, report any) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.MarshalIndent(report, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, name), append(data, '\n'), 0644); err != nil {
+		t.Fatal(err)
 	}
 }

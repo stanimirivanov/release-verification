@@ -48,7 +48,10 @@ func Catalog(variant string) http.Handler {
 			p.Next = "C"
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(p)
+		json.NewEncoder(w).Encode(struct {
+			page
+			Scanned int `json:"scannedCount"`
+		}{p, end - start})
 	})
 	return mux
 }
