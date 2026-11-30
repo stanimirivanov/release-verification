@@ -26,3 +26,15 @@ Each provider evidence file contains the provider binary and contract SHA-256 va
 Run `go test -count=1 ./pilot -run '^TestLiveConsumerImpact$'` for the six live HTTP checks. Set `RV_EVIDENCE_DIR` as above to keep `live-consumers.json`. The existing CI artifact includes this report.
 
 Each pair uses one consumer binary, a fresh provider process for each attempt, and the same expected item IDs (`["B"]`). The report retains all three consumer revisions, provider and consumer binary digests, item IDs, and requested cursors in order. An empty cursor string denotes the initial request. A consumer that exits unsuccessfully produces incomplete evidence.
+
+## Package and replay provider captures
+
+Use the evidence directory from the provider verification run. The command prints the path of the archive, named for the SHA-256 of its compressed bytes.
+
+```sh
+go run ./cmd/package-catalog -evidence "$RV_EVIDENCE_DIR" -out "$RV_EVIDENCE_DIR"
+```
+
+The archive contains the shared OpenAPI contract, separate baseline and candidate HAR files, Microcks dispatch metadata, and a versioned manifest identifying the source builds and scenario. Packaging keeps the pilot's item IDs and substitutes `page-1` for the captured continuation cursor in both the response and the following request. The canonical host, entry timestamps and archive headers make the output reproducible.
+
+For each variant, start a fresh Microcks instance, import `catalog.openapi.yaml` as the primary artifact, then import that variant's HAR and finally `replay-metadata.yaml` as secondary artifacts. Applying the dispatcher last restricts responses to that capture. Run `go test -count=1 -v ./pilot -run '^TestPackagedReplay$'` to exercise this sequence with the live providers offline during replay. With `RV_EVIDENCE_DIR` set, the test retains the verified archive.

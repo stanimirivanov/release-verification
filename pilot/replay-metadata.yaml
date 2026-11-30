@@ -1,0 +1,16 @@
+apiVersion: mocks.microcks.io/v1alpha1
+kind: APIMetadata
+metadata:
+  name: Catalog
+  version: 1.0.0
+operations:
+  'GET /items':
+    dispatcher: GROOVY
+    dispatcherRules: |-
+      def request = mockRequest.getRequest()
+      if (request.getParameter("category") != "selected") return "uncaptured"
+      switch (request.getParameter("cursor")) {
+        case null: return "2000-01-01T00:00:00Z"
+        case "page-1": return "2000-01-01T00:00:01Z"
+        default: return "uncaptured"
+      }
