@@ -39,15 +39,16 @@ func discover(data []byte, store, provider, target string) (any, error) {
 	if !repo.MatchString(provider) || !name.MatchString(target) {
 		return nil, errors.New("invalid provider or target")
 	}
-	index, err := load(store)
+	history, err := load(store)
 	if err != nil {
 		return nil, err
 	}
 	s := snapshot{provider, target, pr, "unknown", []obligation{}}
+	index := history.current()
 	var keys []string
 	for key, item := range index {
 		r := item.Registration
-		if r.Provider == provider && r.Target == target && (pr.Capability == "" || r.Capability == "" || r.Capability == pr.Capability) {
+		if !item.Retired && r.Provider == provider && r.Target == target && (pr.Capability == "" || r.Capability == "" || r.Capability == pr.Capability) {
 			keys = append(keys, key)
 		}
 	}
@@ -105,11 +106,14 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	var result any
 	switch args[0] {
 	case "preview":
-		var proposed Receipt
-		proposed, err = preview(data)
+		var proposed publication
+		proposed, err = parsePublication(data)
+		if err != nil {
+			return err
+		}
 		result = struct {
-			Preview Receipt `json:"preview"`
-		}{proposed}
+			Preview any `json:"preview"`
+		}{proposed.receipt()}
 	case "publish":
 		result, err = publish(data, store, signers)
 	case "discover":
