@@ -138,3 +138,31 @@ The receiver retains complete deliveries per pinned request. Identical forwarded
 Run `scripts/check-registered-live.sh` to publish three synthetic registrations and exercise the runner through the normal CLI. Set `RV_LIVE_REPORT_DIR` to an absolute directory to retain the three reports. The provider workflow includes these synthetic reports under `registered-live` in its evidence artifact.
 
 The example adapter pins the consumer executable and its own assertion-bearing executable by digest, starts a fresh catalog process for each side and evaluates the M1 item-B expectation. It executes only the locally built M1 fixtures. The first independent provider–consumer pair remains open.
+
+## Publish the provider PR summary and web detail
+
+Run the following pipeline in the trusted provider publisher on each PR assessment. Supply the live comparison request without `registrationIdentity`. The coordinator pins the entire population once, dispatches its checks, then emits a new audience-filtered view whenever a result arrives. Pending checks remain in the population. A runner that finishes without a comparable pair becomes unverified. Counts cover distinct disclosed consumer revisions. For a revision with several checks, the summary gives precedence to a newly exposed failure, baseline failure, unverified, pending, recovery and pass in that order. The detail retains each disclosed check. An empty registry reports unknown impact.
+
+```sh
+set -o pipefail
+rv assess --store /var/lib/rv --provider "$PROVIDER_REPO" --target integration \
+  --routes /etc/rv/runner-routes.json --evidence /var/lib/rv-live < pr.json |
+  scripts/publish-provider-assessment.sh "$PROVIDER_REPO" "$PR_NUMBER" "$HEAD_SHA"
+```
+
+The GitHub publisher posts a summary comment on the named provider PR and edits that comment as evidence arrives. It creates a Markdown detail page for each revision in the same repository. GitHub renders the page at a commit permalink. The reserved branch `rv-assessments/pr-<number>` keeps those commits reachable. Each commit tree contains only the disclosed page. A fresh invocation creates a separate summary; ordering across successive candidates is tracked in #22.
+
+Use a trusted version of the publisher, reviewed CI build receipts and an authenticated channel from the registry coordinator. The publisher needs repository contents and PR comment write permissions. Keep its credential on the publishing side of the pipe, separate from consumer runners. Serialize publishers per PR. The adapter checks the PR head against the intended head, and all branch updates are fast-forward only. A read-only fork build can supply evidence through a trusted handoff.
+
+### What each viewer can see
+
+A PR and its linked page have the readership of the entire provider repository. The registration must explicitly grant that audience (for example, `github:example/provider`) and the `outcome` field before either surface shows a row or counts it. Use this grant on a public repository only for information approved for public disclosure. A narrower team grant stays private.
+
+| Disclosure field | Published information |
+| --- | --- |
+| `outcome` | Finding, execution status and explanation of missing evidence |
+| `consumer`, `owner`, `assertion` | Consumer repository, accountable owner and expected behavior, respectively |
+| `revisions` | Pinned registration, consumer and assertion revisions |
+| `output.<key>` | The named observed output field on each side, limited to scalars or arrays of scalars |
+
+The existing pagination field names `itemIDs` and `requestedCursors` are also accepted as exact output grants. Repository scope, provider build identities, assessment revision and population revision identify the report itself. Both surfaces read the same projection. Raw attempt IDs, configuration, captures and runner payloads stay in private storage. The publisher never uploads the private evidence directory. The provider CI pilot exercises this path with synthetic registrations and holds the third runner until the confirmed break and passing control are visible.
