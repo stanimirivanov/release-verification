@@ -38,3 +38,11 @@ go run ./cmd/package-catalog -evidence "$RV_EVIDENCE_DIR" -out "$RV_EVIDENCE_DIR
 The archive contains the shared OpenAPI contract, separate baseline and candidate HAR files, Microcks dispatch metadata, and a versioned manifest identifying the source builds and scenario. Packaging keeps the pilot's item IDs and substitutes `page-1` for the captured continuation cursor in both the response and the following request. The canonical host, entry timestamps and archive headers make the output reproducible.
 
 For each variant, start a fresh Microcks instance, import `catalog.openapi.yaml` as the primary artifact, then import that variant's HAR and finally `replay-metadata.yaml` as secondary artifacts. Applying the dispatcher last restricts responses to that capture. Run `go test -count=1 -v ./pilot -run '^TestPackagedReplay$'` to exercise this sequence with the live providers offline during replay. With `RV_EVIDENCE_DIR` set, the test retains the verified archive.
+
+## Reduce the consumer replay fixture
+
+Run `go test -count=1 -v ./pilot -run '^TestReduceCatalog$'` with Docker running. Set `RV_EVIDENCE_DIR` to retain the original and reduced archives and `consumer-reduction.json`.
+
+The test records the three consumer binaries against both live builds, waits for every provider process to exit, then runs the same binaries against fresh Microcks endpoints for each proposed fixture. A trial must produce schema-valid pages and match all six live item lists and ordered cursor requests. The report records each trial’s digest and verdict alongside the live findings.
+
+The pilot tries two field deletions. Removing the optional synthetic scan count preserves the failure and controls. Removing the continuation cursor leaves the first page schema-valid but prevents Export and corrected Storefront from reaching item B. The reducer records that trial as unverified and retains the last verified bundle.

@@ -45,6 +45,12 @@ func digest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) 
 // PackageCatalog produces one archive from the two provider evidence files.
 // The contract and dispatcher are trusted, versioned inputs from this build.
 func PackageCatalog(baseline, candidate Capture) ([]byte, error) {
+	return packageCatalog(baseline, candidate, fieldSelection{})
+}
+
+// packageCatalog applies a trial deletion to response bodies after validating
+// the original capture. Requests and capture provenance always stay intact.
+func packageCatalog(baseline, candidate Capture, omit fieldSelection) ([]byte, error) {
 	manifest := struct {
 		Version  int            `json:"version"`
 		Scenario string         `json:"scenario"`
@@ -58,7 +64,7 @@ func PackageCatalog(baseline, candidate Capture) ([]byte, error) {
 		if c.Variant != variant || c.Contract != manifest.Contract || err != nil || len(build) != sha256.Size {
 			return nil, fmt.Errorf("invalid build, variant or contract identity in %s capture", variant)
 		}
-		har, err := sanitizeHAR(c.Exchanges)
+		har, err := catalogHAR(c.Exchanges, omit)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", variant, err)
 		}
@@ -112,6 +118,10 @@ func WriteBundle(dir string, data []byte) (string, error) {
 }
 
 func sanitizeHAR(trace []Exchange) ([]byte, error) {
+	return catalogHAR(trace, fieldSelection{})
+}
+
+func catalogHAR(trace []Exchange, omit fieldSelection) ([]byte, error) {
 	if len(trace) < 1 || len(trace) > 2 {
 		return nil, fmt.Errorf("expected one or two catalog pages")
 	}
@@ -126,7 +136,10 @@ func sanitizeHAR(trace []Exchange) ([]byte, error) {
 		if err != nil || len(q["category"]) != 1 || q.Get("category") != "selected" || len(q["cursor"]) > 1 || q.Get("cursor") != cursor || x.Cursor != cursor {
 			return nil, fmt.Errorf("unexpected query or broken cursor link at page %d", i+1)
 		}
-		var p page
+		var p struct {
+			page
+			Scanned *int `json:"scannedCount,omitempty"`
+		}
 		if err := json.Unmarshal(x.Body, &p); err != nil || p.Items == nil {
 			return nil, fmt.Errorf("invalid items at page %d", i+1)
 		}
@@ -142,6 +155,12 @@ func sanitizeHAR(trace []Exchange) ([]byte, error) {
 		}
 		if cursor != "" {
 			p.Next = "page-1"
+		}
+		if omit.scannedCount {
+			p.Scanned = nil
+		}
+		if omit.nextCursor {
+			p.Next = ""
 		}
 		body, err := json.Marshal(p)
 		if err != nil {
