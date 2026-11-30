@@ -25,7 +25,8 @@ archive() {
     commit=$parent
   else
     jq '{tree:([{path:"assessment.md",mode:"100644",type:"blob",content:.detail}] +
-      (if .replay then [{path:"pagination-replay.json",mode:"100644",type:"blob",content:(.replay|tojson)}] else [] end))}' "$tmp/view" > "$tmp/tree"
+      (if .replay then [{path:"pagination-replay.json",mode:"100644",type:"blob",content:(.replay|tojson)}] else [] end) +
+      (if .replayCase then [{path:"replay-case-reference.json",mode:"100644",type:"blob",content:(.replayCase|tojson)}] else [] end))}' "$tmp/view" > "$tmp/tree"
     tree=$(gh api "$api/git/trees" --input "$tmp/tree" --jq .sha)
     jq -n --arg tree "$tree" --arg parent "$parent" --arg rev "$revision" \
       '{message:("Publish consumer assessment "+$rev),tree:$tree,parents:([$parent]|map(select(length>0)))}' > "$tmp/commit"

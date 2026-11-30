@@ -38,7 +38,7 @@ func TestPaginationReplayDisclosure(t *testing.T) {
 			case "invalid digest":
 				ref.Reference.BundleSHA = "bad"
 			}
-			page := render(pop, input, []*live.Report{result}, "assessment", &ref)
+			page := render(pop, input, []*live.Report{result}, "assessment", &ref, nil)
 			if !strings.Contains(page.Detail, "newly exposed failure") || !strings.Contains(page.Summary, "1 newly broken") {
 				t.Fatal("live finding disappeared")
 			}
