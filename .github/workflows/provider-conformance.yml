@@ -2,23 +2,52 @@ name: Catalog provider conformance
 on: [pull_request, workflow_dispatch]
 permissions:
   contents: read
+  actions: read
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.publish.outputs.sha256 }}
+      producer_run: ${{ steps.publish.outputs.producer_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
       - run: test -z "$(gofmt -l cmd pilot)"
       - run: go vet ./...
-      - run: go test -count=1 ./...
+      - run: go test -count=1 -skip '^TestReduceCatalog$' ./...
         env:
           RV_EVIDENCE_DIR: ${{ runner.temp }}/catalog-evidence
-      - if: ${{ !cancelled() }}
+      - id: publish
+        env:
+          OUT: ${{ runner.temp }}/catalog-evidence
+        run: |
+          scripts/provider-pagination.sh "$OUT"
+          scripts/check-pagination-controls.sh "$OUT/run-3" "$OUT/controls"
+          cat "$OUT/run-3/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          echo "sha256=$(jq -er .bundleSHA256 "$OUT/run-3/pagination-case.json")" >> "$GITHUB_OUTPUT"
+          echo "producer_run=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+      - id: upload
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: catalog-provider-evidence
           path: ${{ runner.temp }}/catalog-evidence
           if-no-files-found: error
+      - name: Show consumer rerun inputs
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          SHA256: ${{ steps.publish.outputs.sha256 }}
+        run: echo "Producer run \`$GITHUB_RUN_ID\`, artifact \`$ARTIFACT_ID\`, reduced bundle SHA-256 \`$SHA256\`." >> "$GITHUB_STEP_SUMMARY"
+  consumer:
+    needs: verify
+    uses: ./.github/workflows/consumer-pagination.yml
+    with:
+      producer_run: ${{ needs.verify.outputs.producer_run }}
+      artifact_id: ${{ needs.verify.outputs.artifact_id }}
+      sha256: ${{ needs.verify.outputs.sha256 }}

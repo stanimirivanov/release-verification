@@ -46,3 +46,17 @@ Run `go test -count=1 -v ./pilot -run '^TestReduceCatalog$'` with Docker running
 The test records the three consumer binaries against both live builds, waits for every provider process to exit, then runs the same binaries against fresh Microcks endpoints for each proposed fixture. A trial must produce schema-valid pages and match all six live item lists and ordered cursor requests. The report records each trial’s digest and verdict alongside the live findings.
 
 The pilot tries two field deletions. Removing the optional synthetic scan count preserves the failure and controls. Removing the continuation cursor leaves the first page schema-valid but prevents Export and corrected Storefront from reaching item B. The reducer records that trial as unverified and retains the last verified bundle.
+
+## Run the shared pagination regression
+
+Provider CI runs three fresh live matrices and their Microcks replays. It generates `pagination-case.json` from each accepted reduction. The case pins the fixture digest, runner revision, consumer binaries and live assertions. The provider and consumer workflows both execute it with `rv replay`. A verified replay can contain a failing consumer assertion. For the original Storefront, the expected IDs are `["B"]` and the candidate returns `[]`.
+
+Download the provider run’s `catalog-provider-evidence` artifact under `evidence/`, check out the runner revision shown in its job summary, and use the SHA-256 printed there. From the repository root, run:
+
+```sh
+go run ./cmd/rv replay --bundle "evidence/run-3/$SHA256.tar.gz" --sha256 "$SHA256" --out replay-result
+```
+
+Replay starts isolated Microcks containers and rebuilds the three pinned clients. It requires Docker and the producer’s Go build environment. The JSON verdict in `replay-result/shared-regression.json` records each simulated outcome. A digest mismatch, failed import, missing output or disagreement produces incomplete evidence and a nonzero exit. The provider artifact retains the per-run live and replay evidence, reduced archives, and negative-control results.
+
+For one fresh producer case, run `go run ./cmd/rv compare --out evidence/run-1`. For an independent Actions rerun, dispatch **Consumer pagination replay** at the producer revision with its run ID, artifact ID and reduced bundle SHA-256. The provider workflow also calls this consumer workflow automatically after uploading the artifact.
