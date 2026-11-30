@@ -6,6 +6,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+
+	"github.com/stanimirivanov/release-verification/internal/filestate"
 )
 
 // A single atomic file contains both the acknowledged publications and the
@@ -66,17 +68,11 @@ func load(dir string) (history, error) {
 }
 
 func save(dir string, p publication, verify func(string) error) ([]Receipt, error) {
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(filepath.Join(dir, "write.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := filestate.Lock(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer lock.Close()
-	if err := lockWriter(lock); err != nil {
-		return nil, err
-	}
 	h, err := load(dir)
 	if err != nil {
 		return nil, err
@@ -98,16 +94,7 @@ func save(dir string, p publication, verify func(string) error) ([]Receipt, erro
 		}
 	}
 	h.Publications = append(h.Publications, p.Changes)
-	tmp, err := os.CreateTemp(dir, ".index-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmp.Name())
-	err = json.NewEncoder(tmp).Encode(h)
-	if err = errors.Join(err, tmp.Close()); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(tmp.Name(), filepath.Join(dir, "index.json")); err != nil {
+	if err := filestate.Write(filepath.Join(dir, "index.json"), h); err != nil {
 		return nil, err
 	}
 	return p.Changes, nil

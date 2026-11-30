@@ -37,11 +37,18 @@ func discover(data []byte, store, provider, target string) (any, error) {
 }
 
 type Population struct {
+	Cursor           int    `json:"-"`
 	SnapshotRevision string `json:"snapshotRevision"`
 	Snapshot
 }
 
 func Pin(store, provider, target string, pr PullRequest) (Population, error) {
+	return PinAt(store, provider, target, pr, -1)
+}
+
+// PinAt replays through a particular acknowledged publication. A negative
+// cursor selects the latest population; retries append no journal entry.
+func PinAt(store, provider, target string, pr PullRequest, cursor int) (Population, error) {
 	if pr.Number <= 0 || !revision.MatchString(pr.Head) || (pr.Capability != "" && !name.MatchString(pr.Capability)) {
 		return Population{}, errors.New("expected a positive PR number, immutable head and optional capability")
 	}
@@ -53,6 +60,9 @@ func Pin(store, provider, target string, pr PullRequest) (Population, error) {
 		return Population{}, err
 	}
 	s := Snapshot{provider, target, pr, "unknown", []Obligation{}}
+	if cursor >= 0 && cursor < len(history.Publications) {
+		history.Publications = history.Publications[:cursor]
+	}
 	index := history.current()
 	var keys []string
 	for key, item := range index {
@@ -72,7 +82,7 @@ func Pin(store, provider, target string, pr PullRequest) (Population, error) {
 	if err != nil {
 		return Population{}, err
 	}
-	return Population{digest(encoded), s}, nil
+	return Population{Cursor: len(history.Publications), SnapshotRevision: digest(encoded), Snapshot: s}, nil
 }
 
 // Lookup returns an in-scope receipt and the population revision it was selected from.

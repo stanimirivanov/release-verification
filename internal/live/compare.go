@@ -10,7 +10,13 @@ import (
 )
 
 // Input is provided by trusted provider CI using its PR event and build receipts.
+type Scenario struct {
+	Config map[string]string `json:"configuration"`
+	Start  map[string]string `json:"startingConditions"`
+}
+
 type Input struct {
+	Scenario     *Scenario                `json:"scenario,omitempty"`
 	PR           registration.PullRequest `json:"pullRequest"`
 	Base         string                   `json:"base"`
 	BaselineSHA  string                   `json:"baselineSHA256"`
@@ -80,6 +86,10 @@ func compare(req Request, attempts []Attempt) Report {
 		}
 		if (a.Outcome != "passed" && a.Outcome != "failed") || a.Output == nil || a.Config == nil || len(a.Start) == 0 {
 			r.Reason = "incomplete assertion observation"
+			continue
+		}
+		if req.Scenario != nil && (!reflect.DeepEqual(a.Config, req.Scenario.Config) || !reflect.DeepEqual(a.Start, req.Scenario.Start)) {
+			r.Reason = "observations do not match requested scenario"
 			continue
 		}
 		if prev, ok := completed[a.Side]; ok && (prev.Outcome != a.Outcome || !reflect.DeepEqual(prev.Output, a.Output) || !sameContext(prev, a)) {

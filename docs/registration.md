@@ -150,9 +150,34 @@ rv assess --store /var/lib/rv --provider "$PROVIDER_REPO" --target integration \
   scripts/publish-provider-assessment.sh "$PROVIDER_REPO" "$PR_NUMBER" "$HEAD_SHA"
 ```
 
-The GitHub publisher posts a summary comment on the named provider PR and edits that comment as evidence arrives. It creates a Markdown detail page for each revision in the same repository. GitHub renders the page at a commit permalink. The reserved branch `rv-assessments/pr-<number>` keeps those commits reachable. Each commit tree contains only the disclosed page. A fresh invocation creates a separate summary; ordering across successive candidates is tracked in #22.
+The GitHub publisher posts a summary comment on the named provider PR and edits that comment as evidence arrives. It creates a Markdown detail page for each revision in the same repository. GitHub renders the page at a commit permalink. The reserved branch `rv-assessments/pr-<number>` keeps those commits reachable. Each commit tree contains only the disclosed page. Subsequent invocations reuse the publisher’s summary for the same provider PR and target. Detail for late evidence is archived even after the PR has advanced.
 
-Use a trusted version of the publisher, reviewed CI build receipts and an authenticated channel from the registry coordinator. The publisher needs repository contents and PR comment write permissions. Keep its credential on the publishing side of the pipe, separate from consumer runners. Serialize publishers per PR. The adapter checks the PR head against the intended head, and all branch updates are fast-forward only. A read-only fork build can supply evidence through a trusted handoff.
+Use a trusted version of the publisher, reviewed CI build receipts and an authenticated channel from the registry coordinator. The publisher needs repository contents and PR comment write permissions. Keep its credential on the publishing side of the pipe, separate from consumer runners. Share a persistent, flock-capable publisher directory across invocations (set `RV_PUBLISH_STATE_DIR`). Each page update takes a short per-PR lock. The adapter reads the actual GitHub head and the generation and progress recorded in the existing comment before moving its link. Configure `RV_PUBLISHER_LOGIN` for GitHub App tokens that cannot call the authenticated-user endpoint. Branch updates are fast-forward only. A read-only fork build can supply evidence through a trusted handoff.
+
+### Follow an open PR
+
+Keep one trusted request file per open PR and target. At each head change, provider CI writes the new PR event and build receipts to a temporary file and atomically renames it over the request file. For event-by-event intake, CI can also submit each pinned request directly with the one-shot command. The watcher samples the current file once per second and replays intervening registry acknowledgments in order while the candidate inputs remain unchanged.
+
+```sh
+set -o pipefail
+rv assess --follow "$PR_REQUEST_FILE" --store /var/lib/rv --provider "$PROVIDER_REPO" \
+  --target integration --routes /etc/rv/runner-routes.json --evidence /var/lib/rv-live |
+  scripts/publish-provider-assessment.sh "$PROVIDER_REPO" "$PR_NUMBER"
+```
+
+Remove the request file when the PR closes. In-flight runs drain and retain their detail. Keep the evidence directory persistent and shared by coordinators for that PR. It holds each generation's immutable input and population, original attempt references and final publication. Replaying a completed admission returns its final report. A newly acknowledged in-scope registration gets a new generation even on the same head. Retrying an accepted publication leaves the registry cursor unchanged.
+
+The publisher archives each disclosed page at its own commit permalink before deciding whether to update the PR comment. A matching head and a newer generation (or later progress in the same generation) can advance the comment. The publisher receipt labels late evidence `historical` and an already-current page `unchanged`. The comment carries its ordering metadata so recovery after an interrupted edit cannot move it backward. Back up coordinator and publisher state together. Pre-upgrade comments and detail permalinks remain historical.
+
+### Reuse a qualifying pair
+
+A trusted request may pin the observable scenario for every check with `scenario` or override it per registration using `scenarios` keyed by registration identity. For example, the M1 owner can declare:
+
+```json
+{"configuration":{"category":"selected"},"startingConditions":{"seed":"A=other,B=selected","reset":"fresh catalog process"}}
+```
+
+Across a population change the coordinator can reuse a completed pair from the preceding generation when the PR, source and artifact pins, registration receipt, runner and declared scenario still match. It rechecks the original attempt ledger, including conflicts, and compares the observed configuration and starting conditions to the declaration. Reused evidence retains the original request and attempt IDs. With revision disclosure, the detail names its source population. Without an explicit scenario, or when either build or the obligation changes, the runner executes the pair again. This slice reuses complete pairs.
 
 ### What each viewer can see
 
