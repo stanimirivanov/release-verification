@@ -1,0 +1,39 @@
+openapi: 3.0.3
+info:
+  title: Catalog
+  version: 1.0.0
+paths:
+  /items:
+    get:
+      operationId: listItems
+      parameters:
+        - name: category
+          in: query
+          required: true
+          schema: {type: string}
+          examples:
+            first: {value: selected}
+            continuation: {value: selected}
+        - name: cursor
+          in: query
+          schema: {type: string}
+          examples:
+            continuation: {value: C}
+      responses:
+        '200':
+          description: Matching items and an optional continuation cursor
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items: {type: string}
+                  nextCursor: {type: string}
+              examples:
+                first: {value: {items: [], nextCursor: C}}
+                continuation: {value: {items: [B]}}
+        '400':
+          description: Missing category or unknown cursor
