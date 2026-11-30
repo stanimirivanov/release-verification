@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+set -euo pipefail
+fixture=${1:?supply published case directory}
+out=${2:?supply controls directory}
+sha=$(jq -er .bundleSHA256 "$fixture/pagination-case.json")
+mkdir -p "$out"
+for control in missing-result wrong-digest broken-import; do
+  dir="$out/$control"
+  mkdir "$dir"
+  cp "$fixture/pagination-case.json" "$dir/"
+  bundle="$fixture/$sha.tar.gz"
+  expected=$sha
+  case "$control" in
+    missing-result)
+      jq 'del(.live[0].candidate.output)' "$fixture/pagination-case.json" > "$dir/pagination-case.json"
+      cp "$bundle" "$dir/fixture.tar.gz"
+      ;;
+    wrong-digest)
+      expected=$(printf '%064d' 0)
+      cp "$bundle" "$dir/fixture.tar.gz"
+      ;;
+    broken-import)
+      # Change just the candidate HAR and rebind the digest so the bad
+      # artifact reaches the Microcks importer rather than the hash check.
+      mkdir "$dir/members"
+      tar -xzf "$bundle" -C "$dir/members"
+      echo 'invalid HAR' > "$dir/members/candidate.har"
+      tar -czf "$dir/fixture.tar.gz" -C "$dir/members" catalog.openapi.yaml replay-metadata.yaml baseline.har candidate.har manifest.json
+      expected=$(sha256sum "$dir/fixture.tar.gz" | cut -d' ' -f1)
+      jq --arg sha "$expected" '.bundleSHA256=$sha' "$fixture/pagination-case.json" > "$dir/pagination-case.json"
+      ;;
+  esac
+  if go run ./cmd/rv replay --bundle "$dir/fixture.tar.gz" --sha256 "$expected" --out "$dir" > "$dir/replay.log" 2>&1; then
+    echo "unexpected success: $control" >&2
+    exit 1
+  fi
+  jq -e '.status=="incomplete"' "$dir/shared-regression.json" >/dev/null
+  case "$control" in
+    missing-result) jq -e '.findings[]|select(.consumer=="storefront-original" and .finding=="incomplete")' "$dir/shared-regression.json" >/dev/null ;;
+    wrong-digest) grep -q 'bundle digest mismatch' "$dir/replay.log" ;;
+    broken-import) grep -q 'import candidate.har:' "$dir/replay.log" ;;
+  esac
+done

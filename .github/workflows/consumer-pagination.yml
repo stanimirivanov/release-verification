@@ -1,0 +1,52 @@
+name: Consumer pagination replay
+on:
+  workflow_dispatch:
+    inputs:
+      producer_run:
+        description: Provider workflow run ID
+        type: string
+        required: true
+      artifact_id:
+        description: Catalog evidence artifact ID
+        type: string
+        required: true
+      sha256:
+        description: Published reduced bundle SHA-256
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      producer_run:
+        type: string
+        required: true
+      artifact_id:
+        type: string
+        required: true
+      sha256:
+        type: string
+        required: true
+permissions:
+  contents: read
+  actions: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Fetch the published case and replay with providers offline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCER_RUN: ${{ inputs.producer_run }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          SHA256: ${{ inputs.sha256 }}
+        run: scripts/consumer-pagination.sh "$RUNNER_TEMP/consumer"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: consumer-pagination-result
+          path: ${{ runner.temp }}/consumer/shared-regression.json

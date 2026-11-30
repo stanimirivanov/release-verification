@@ -65,6 +65,27 @@ type replayEvidence struct {
 func replayMatrix(t *testing.T, bundle []byte, live []livePair, binaries map[string]string) (replayEvidence, bool) {
 	t.Helper()
 	dir := unpackPilot(t, bundle)
+	var manifest struct {
+		Sources []bundleSource `json:"sources"`
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Sources) != 2 {
+		t.Fatal("incomplete: missing capture provenance")
+	}
+	for _, p := range live {
+		for i, source := range []liveAttempt{p.Baseline, p.Candidate} {
+			capture := manifest.Sources[i]
+			if capture.Variant != source.Provider || capture.ProviderSHA != source.ProviderSHA {
+				t.Fatalf("incomplete: %s capture identity mismatch", source.Provider)
+			}
+		}
+	}
 	schema := responseSchema(t, dir)
 	evidence := replayEvidence{BundleSHA: digest(bundle)}
 	verified := true
@@ -194,5 +215,8 @@ func TestReduceCatalog(t *testing.T) {
 		if cell.Error != "" || cell.Agrees != shouldAgree || (!shouldAgree && (len(cell.Output.ItemIDs) != 0 || len(cell.Output.RequestedCursors) != 1)) {
 			t.Fatalf("unexpected negative control: %+v", cell)
 		}
+	}
+	if out != "" && os.Getenv("RV_REVISION") != "" {
+		publishCase(t, out, paginationCase{os.Getenv("RV_REVISION"), digest(reduced), live}, attempts[1])
 	}
 }

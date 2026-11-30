@@ -30,12 +30,16 @@ func unpackPilot(t *testing.T, archive []byte) string {
 	names := []string{"catalog.openapi.yaml", "replay-metadata.yaml", "baseline.har", "candidate.har", "manifest.json"}
 	for _, name := range names {
 		h, err := tr.Next()
-		if err != nil || h.Name != name {
+		if err != nil || h.Name != name || h.Typeflag != tar.TypeReg || h.Size > 1<<20 {
 			t.Fatalf("expected archive member %s: %v", name, err)
 		}
 		b, err := io.ReadAll(tr)
 		if err != nil {
 			t.Fatal(err)
+		}
+		// The published pilot executes only the versioned contract and dispatcher.
+		if (name == "replay-metadata.yaml" && !bytes.Equal(b, dispatchBytes)) || (name == "catalog.openapi.yaml" && !bytes.Equal(b, contractBytes)) {
+			t.Fatalf("unexpected %s for this runner revision", name)
 		}
 		if err := os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
 			t.Fatal(err)
