@@ -1,0 +1,16 @@
+# ADR 0003 · Pagination pilot stack
+
+Use one Go CLI to run the catalog comparison locally and in GitHub Actions. M1 has one HTTP boundary, synthetic input and two CI callers. Its durable outputs are a portable fixture and the observations behind the PR finding.
+
+| Layer | Decision and rationale |
+| --- | --- |
+| Language and tests | Pin Go 1.27.4 in the module and CI. Use the standard library for HTTP clients and servers, JSON, hashing and tests. Commit module checksums. Run formatting checks, `go vet ./...` and `go test ./...`. [Go release history](https://go.dev/doc/devel/release) |
+| Execution | Build identifiable Go provider binaries and exercise them with pinned consumer binaries. Run Microcks uber 1.16.0 under Docker through `microcks.io/testcontainers-go` v0.4.1. Use fresh containers for baseline and candidate and expose the local provider ports to Microcks during live conformance checks. PR-1 records the resolved image digest and demonstrates the integration on Linux. [Go module release](https://github.com/microcks/microcks-testcontainers-go/releases/tag/v0.4.1), [Microcks release](https://github.com/microcks/microcks/releases/tag/1.16.0) |
+| Contract and capture | Import OpenAPI 3.0.3 as the primary artifact. Capture the reference client's actual HTTP exchanges in Go and export sanitized HAR 1.2 as secondary examples. Match the cursor query explicitly and verify unknown cursors fail. The two isolated Microcks instances can use the same API name and version. [Microcks HAR conventions](https://microcks.io/documentation/references/artifacts/har-conventions/) |
+| Evidence | Use a deterministic tar.gz containing the contract, examples, matching metadata and versioned JSON manifest. Normalize ordering and archive headers. Compute SHA-256 over the final bytes and distribute that digest separately. Keep per-attempt JSON results outside the bundle so timestamps and run IDs do not alter fixture identity. |
+| CI and interface | Use GitHub Actions on Ubuntu 24.04 with Docker. Two workflows in this repository represent the provider and consumer entry points for M1. Provider CI publishes a Markdown job summary visible from the PR check and uploads the bundle and results. Consumer CI takes the producer run ID, artifact ID and expected SHA-256, verifies the downloaded file and runs the same CLI as a maintainer. |
+| Local invocation | Target `go run ./cmd/rv compare` for the seeded live comparison and `go run ./cmd/rv replay --bundle FILE --sha256 HEX` for replay. The report identifies the runner revision to check out. Offline-provider replay assumes the pinned toolchain, modules and container image are available locally. |
+
+The pilot reuses Microcks for dispatch and conformance. The Go runner owns the consumer assertions' execution, evidence binding, fixture reduction and impact report. Local files and Actions artifacts cover the pilot's storage needs. A persistent web service, Kubernetes recorder and learned ranking can be evaluated when later milestones need them.
+
+**Verification.** PR-1 proves the selected versions work together. The milestone closes with the complete live/replay matrix, independent consumer rerun and negative controls in the [delivery plan](../roadmap/milestones.md).
