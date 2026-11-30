@@ -221,3 +221,40 @@ the outcomes of individual consumer assertions, and provider conformance separat
 Replay never starts either live provider and reports provider conformance as unevaluated.
 An unavailable bundle, failed import or disagreement yields an incomplete replay report
 linked to the original assessment. The live finding remains on its original report.
+
+### Replay a case owned by a registered consumer
+
+A trusted assessment request can attach `replayCase` with
+`registrationRevision`, `baselineSHA256`, `candidateSHA256`, and a
+`reference`. The reference identifies the GitHub `repository` and immutable
+`commit` that contain a data-only `replay-case.json`, along with its
+`bundleSHA256`, `runnerSHA256`, and `observationsSHA256`. The observation
+digest is SHA-256 over compact JSON with sorted object keys for the paired
+`baseline` and `candidate` objects. Each contains `outcome` and `output`.
+Release Verification checks the build and registration pins, verifies that the
+replay runner digest equals the registered assertion revision, and compares
+the digest with both completed live observations. The `outcome` and `replay`
+grants independently govern the finding and its reference. GitHub enforces
+read access to the case repository independently of the detail repository.
+
+The authorized consumer builds its reviewed runner and uses the assessment
+permalink to run from its own CI:
+
+```sh
+scripts/consumer-replay-case.sh "$ASSESSMENT_DETAIL" "$APPROVED_RUNNER" "$OUT" "$RV"
+```
+
+The consumer supplies the executable locally. Release Verification checks its
+digest and invokes it with `--replay`, passes the case bytes on stdin, and
+expects the paired observations on stdout. The runner owns fixture playback and
+the assertion. Keep the provider offline for this mode and require a passing
+control in the case. The replay result identifies the live assessment and
+records agreement separately from provider conformance. An invalid case or
+unavailable runner leaves an incomplete replay result. Disagreement leaves the
+original finding and its immutable detail available.
+
+The pagination demo's existing Microcks entry points still use
+`paginationReplay`. The independent catalog pilot uses the generic contract
+and Argus's closed HTTP replay transport. It builds and runs a disposable
+Perfeng catalog handler for each live side. No product-specific assertion is
+needed in Release Verification for a newly registered consumer.

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stanimirivanov/release-verification/internal/live"
 	"github.com/stanimirivanov/release-verification/internal/registration"
+	"github.com/stanimirivanov/release-verification/internal/replay"
 )
 
 type row struct {
@@ -16,10 +17,11 @@ type row struct {
 	Consumer, Owner, Expected, ConsumerRevision, AssertionRevision, RegistrationRevision, ReusedFrom string
 	Status, Gap                                                                                      string
 	Observations                                                                                     []string
-	Replay                                                                                           *replayReference `json:",omitempty"`
+	Case                                                                                             *replay.Reference `json:",omitempty"`
+	Replay                                                                                           *replayReference  `json:",omitempty"`
 }
 
-func visibleRows(pop registration.Population, reports []*live.Report, replay *paginationReplay) []row {
+func visibleRows(pop registration.Population, reports []*live.Report, pagination *paginationReplay, replayCase *caseAttachment) []row {
 	rows := []row{}
 	for i, item := range pop.Obligations {
 		reg := item.Registration
@@ -47,7 +49,8 @@ func visibleRows(pop registration.Population, reports []*live.Report, replay *pa
 				r.ReusedFrom = report.Request.Snapshot
 			}
 			r.Status = report.Finding
-			r.Replay = replay.forFinding(item, report)
+			r.Replay = pagination.forFinding(item, report)
+			r.Case = replayCase.forFinding(item, report)
 			if r.Status == "unresolved" {
 				r.Status = "unverified"
 				r.Gap = report.Reason
@@ -156,6 +159,9 @@ func surfaces(rows []row, p publication, pop registration.Population, input live
 			if field[1] != "" {
 				fmt.Fprintf(&detail, "- %s: %s\n", field[0], code(field[1]))
 			}
+		}
+		if r.Case != nil {
+			fmt.Fprintf(&detail, "- [Pinned replay bundle](%s) · [Consumer CI input](replay-case-reference.json)\n", r.Case.URL())
 		}
 		if r.Replay != nil {
 			fmt.Fprintf(&detail, "- [Pinned pagination replay artifact](%s) · Bundle SHA-256 %s · [Consumer CI input](pagination-replay.json)\n", r.Replay.url(), code(r.Replay.BundleSHA))

@@ -12,11 +12,15 @@ import (
 	"github.com/stanimirivanov/release-verification/internal/assessment"
 	"github.com/stanimirivanov/release-verification/internal/live"
 	"github.com/stanimirivanov/release-verification/internal/registration"
+	"github.com/stanimirivanov/release-verification/internal/replay"
 )
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: rv assess|live|registration|compare|replay [flags]")
+		return fmt.Errorf("usage: rv assess|live|registration|compare|replay|replay-case [flags]")
+	}
+	if args[0] == "replay-case" {
+		return replay.Run(args[1:])
 	}
 	if args[0] == "assess" {
 		return assessment.Run(args[1:], os.Stdin, os.Stdout)
