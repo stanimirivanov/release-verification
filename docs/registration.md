@@ -84,3 +84,57 @@ Pass an optional `capability` in the PR request when the changed capability is k
 Retain the complete snapshot as a PR artifact. It includes the PR number and head, scope, registration receipts in stable order, declared runner and disclosure scope, and each obligation's evidence status. Its revision is the SHA-256 of the compact Go JSON snapshot before adding the revision field. A matching obligation starts unverified. An empty population reports unknown impact. Later publications can change fresh discovery while an earlier artifact keeps the population it assessed.
 
 Run `scripts/check-registration.sh` from the repository root for the isolated acceptance checks. It uses Go, Git, OpenSSH, jq and GNU sha256sum.
+
+## Request a live comparison
+
+Provider CI takes the PR number, base SHA and head SHA from the event. Its trusted build workflow supplies the SHA-256 of the artifact produced for each source revision. Build provenance is supplied by that workflow. The consumer runner independently reports which artifacts it actually exercised.
+
+Configure a fixed operator entry point, following the discovery example:
+
+```sh
+/opt/rv live --store /var/lib/rv --provider example/provider --target integration \
+  --routes /etc/rv/runner-routes.json --evidence /var/lib/rv-live
+```
+
+Supply this JSON on stdin. Replace the example revisions and digests with actual lowercase hex values. Use the founding owner, consumer repository and ID for the registration identity.
+
+```json
+{
+  "pullRequest": {"number": 42, "head": "<candidate commit>"},
+  "base": "<PR base commit>",
+  "baselineSHA256": "<base artifact digest>",
+  "candidateSHA256": "<head artifact digest>",
+  "registrationIdentity": "sample-team/example/consumer/listing"
+}
+```
+
+The command pins the active registration and discovery population for this PR. Its JSON report contains the resulting request identity, observed attempts, finding and any evidence gap. A completed comparison can contain a failed assertion. CLI success means a report was produced. Malformed requests and out-of-scope registrations exit nonzero. An unavailable runner is recorded as a transport issue.
+
+### Consumer-owned execution
+
+The operator configures a route for the exact current owner, consumer repository and registered runner. For example, this route sends the request over a preconfigured authenticated SSH alias to a consumer-controlled forced command. Paths, commands and SSH options are supplied by the operator.
+
+```json
+[{"owner":"sample-team","consumer":"example/consumer","runner":"consumer-listing-ci",
+  "command":["/usr/bin/ssh","-T","consumer-listing-runner"]}]
+```
+
+The request on the runner's stdin includes the signed registration receipt, both provider pins and the request ID. The runner retains its own fixtures and credentials. It executes the same registered assertion and consumer revision against each build, establishing its declared starting conditions independently. It returns a JSON object with an `attempts` array on stdout. Each attempt supplies:
+
+| Field | Meaning |
+| --- | --- |
+| `producer`, `attemptID`, `requestID` | Registered runner identity, producer-assigned execution ID, and originating request. Redelivery preserves all three. Each new execution gets a new attempt ID. |
+| `side`, `mode`, `providerSHA256` | Baseline or candidate, execution mode `live`, and observed artifact digest. |
+| `consumerRevision`, `assertionRevision` | Identities of the client and assertion actually exercised. |
+| `configuration`, `startingConditions` | String maps recording effective scenario settings and the established starting state. An empty configuration declares no relevant settings. A completed attempt needs explicit starting-state evidence. |
+| `outcome`, `output` | Owner-evaluated `passed` or `failed` with an observed JSON value. Use `interrupted` with null output when execution stopped before an assertion observation. |
+
+Return every attempt, including interruptions and earlier completed retries. Emit only observations authorized for this handoff. Keep the evidence directory and raw report within their permitted audience. A provider-facing summary and web detail are tracked in #21.
+
+The receiver retains complete deliveries per pinned request. Identical forwarded attempts count once. Conflicting identities, inconsistent completed retries, mismatched pins and incomparable settings or starting states leave impact unresolved. An interrupted attempt can be followed by a usable retry. Two completed observations distinguish a newly exposed failure, a baseline failure, recovery and two passes. An unsuccessful runner transport supplies no new observation; previously recorded evidence stays available, with the transport issue reported separately.
+
+### Pagination acceptance case
+
+Run `scripts/check-registered-live.sh` to publish three synthetic registrations and exercise the runner through the normal CLI. Set `RV_LIVE_REPORT_DIR` to an absolute directory to retain the three reports. The provider workflow includes these synthetic reports under `registered-live` in its evidence artifact.
+
+The example adapter pins the consumer executable and its own assertion-bearing executable by digest, starts a fresh catalog process for each side and evaluates the M1 item-B expectation. It executes only the locally built M1 fixtures. The first independent provider–consumer pair remains open.

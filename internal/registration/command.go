@@ -9,7 +9,7 @@ import (
 	"sort"
 )
 
-type pullRequest struct {
+type PullRequest struct {
 	Number     int    `json:"number"`
 	Head       string `json:"head"`
 	Capability string `json:"capability,omitempty"`
@@ -23,25 +23,34 @@ type obligation struct {
 type snapshot struct {
 	Provider    string       `json:"provider"`
 	Target      string       `json:"target"`
-	PR          pullRequest  `json:"pullRequest"`
+	PR          PullRequest  `json:"pullRequest"`
 	Impact      string       `json:"impact"`
 	Obligations []obligation `json:"obligations"`
 }
 
 func discover(data []byte, store, provider, target string) (any, error) {
-	var pr pullRequest
+	var pr PullRequest
 	if err := decode(data, &pr); err != nil {
 		return nil, err
 	}
+	return pin(store, provider, target, pr)
+}
+
+type pinned struct {
+	SnapshotRevision string `json:"snapshotRevision"`
+	snapshot
+}
+
+func pin(store, provider, target string, pr PullRequest) (pinned, error) {
 	if pr.Number <= 0 || !revision.MatchString(pr.Head) || (pr.Capability != "" && !name.MatchString(pr.Capability)) {
-		return nil, errors.New("expected a positive PR number, immutable head and optional capability")
+		return pinned{}, errors.New("expected a positive PR number, immutable head and optional capability")
 	}
 	if !repo.MatchString(provider) || !name.MatchString(target) {
-		return nil, errors.New("invalid provider or target")
+		return pinned{}, errors.New("invalid provider or target")
 	}
 	history, err := load(store)
 	if err != nil {
-		return nil, err
+		return pinned{}, err
 	}
 	s := snapshot{provider, target, pr, "unknown", []obligation{}}
 	index := history.current()
@@ -59,14 +68,25 @@ func discover(data []byte, store, provider, target string) (any, error) {
 	if len(keys) > 0 {
 		s.Impact = "unverified"
 	}
-	pinned, err := json.Marshal(s)
+	encoded, err := json.Marshal(s)
 	if err != nil {
-		return nil, err
+		return pinned{}, err
 	}
-	return struct {
-		SnapshotRevision string `json:"snapshotRevision"`
-		snapshot
-	}{digest(pinned), s}, nil
+	return pinned{digest(encoded), s}, nil
+}
+
+// Lookup returns an in-scope receipt and the population revision it was selected from.
+func Lookup(store, provider, target string, pr PullRequest, identity string) (Receipt, string, error) {
+	pop, err := pin(store, provider, target, pr)
+	if err != nil {
+		return Receipt{}, "", err
+	}
+	for _, item := range pop.Obligations {
+		if item.key() == identity {
+			return item.Receipt, pop.SnapshotRevision, nil
+		}
+	}
+	return Receipt{}, "", fmt.Errorf("no active registration %q in this PR population", identity)
 }
 
 // Run handles the three stdin/stdout registration entry points.

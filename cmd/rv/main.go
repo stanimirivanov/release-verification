@@ -9,12 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/stanimirivanov/release-verification/internal/live"
 	"github.com/stanimirivanov/release-verification/internal/registration"
 )
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: rv registration|compare|replay [flags]")
+		return fmt.Errorf("usage: rv live|registration|compare|replay [flags]")
+	}
+	if args[0] == "live" {
+		return live.Run(args[1:], os.Stdin, os.Stdout)
 	}
 	if args[0] == "registration" {
 		return registration.Run(args[1:], os.Stdin, os.Stdout)

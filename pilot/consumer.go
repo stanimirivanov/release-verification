@@ -31,16 +31,25 @@ func Collect(ctx context.Context, endpoint, revision string) (*ConsumerOutput, e
 	return result, nil
 }
 
+// PaginationAssertion evaluates the M1 expectation against a completed consumer observation.
+func PaginationAssertion(out *ConsumerOutput) string {
+	if out == nil || out.ItemIDs == nil || len(out.RequestedCursors) == 0 {
+		return "interrupted"
+	}
+	if slices.Equal(out.ItemIDs, []string{"B"}) {
+		return "passed"
+	}
+	return "failed"
+}
+
 // ClassifyImpact applies the same seeded-catalog assertion to two completed runs.
 // A nil output represents missing evidence or an unsuccessful execution.
 func ClassifyImpact(baseline, candidate *ConsumerOutput) string {
-	for _, out := range []*ConsumerOutput{baseline, candidate} {
-		if out == nil || out.ItemIDs == nil || len(out.RequestedCursors) == 0 {
-			return "incomplete"
-		}
+	base, cand := PaginationAssertion(baseline), PaginationAssertion(candidate)
+	if base == "interrupted" || cand == "interrupted" {
+		return "incomplete"
 	}
-	want := []string{"B"}
-	before, after := slices.Equal(baseline.ItemIDs, want), slices.Equal(candidate.ItemIDs, want)
+	before, after := base == "passed", cand == "passed"
 	switch {
 	case before && after:
 		return "passed"
