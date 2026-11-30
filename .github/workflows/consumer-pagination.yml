@@ -38,6 +38,8 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+      - name: Check artifact fetch retries and failure verdicts
+        run: scripts/check-consumer-fetch.sh
       - name: Fetch the published case and replay with providers offline
         env:
           GH_TOKEN: ${{ github.token }}
