@@ -19,7 +19,7 @@ func (h history) current() map[string]Receipt {
 	current := make(map[string]Receipt)
 	for _, batch := range h.Publications {
 		for _, item := range batch {
-			current[item.key()] = item
+			current[item.Identity()] = item
 		}
 	}
 	return current
@@ -88,7 +88,7 @@ func save(dir string, p publication, verify func(string) error) ([]Receipt, erro
 	}
 	current := h.current()
 	for _, next := range p.Changes {
-		prev := current[next.key()]
+		prev := current[next.Identity()]
 		// A handoff authorizes exactly one registration transfer.
 		if len(p.Changes) > 1 && prev.Revision != "" && prev.Registration.Owner != next.Registration.Owner {
 			return nil, errors.New("publish each ownership handoff separately")

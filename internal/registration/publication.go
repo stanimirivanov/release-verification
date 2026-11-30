@@ -27,7 +27,7 @@ func (p publication) receipt() any {
 	return p
 }
 
-func (r Receipt) key() string {
+func (r Receipt) Identity() string {
 	owner := r.OriginalOwner
 	if owner == "" {
 		owner = r.Registration.Owner
@@ -75,10 +75,10 @@ func parsePublication(data []byte) (publication, error) {
 			return publication{}, errors.New("linked changes require one owner")
 		}
 		item := Receipt{Registration: r, Revision: p.Revision, Retired: c.Retire, OriginalOwner: c.OriginalOwner, Predecessor: c.Predecessor}
-		if seen[item.key()] {
-			return publication{}, fmt.Errorf("duplicate registration %s", item.key())
+		if seen[item.Identity()] {
+			return publication{}, fmt.Errorf("duplicate registration %s", item.Identity())
 		}
-		seen[item.key()] = true
+		seen[item.Identity()] = true
 		p.Changes = append(p.Changes, item)
 	}
 	return p, nil
@@ -87,7 +87,7 @@ func parsePublication(data []byte) (publication, error) {
 // validateTransition runs against the current population under the writer lock.
 func validateTransition(next, current Receipt, verify func(string) error) error {
 	if next.Predecessor != current.Revision {
-		return fmt.Errorf("predecessor conflict for %s: current revision %q", next.key(), current.Revision)
+		return fmt.Errorf("predecessor conflict for %s: current revision %q", next.Identity(), current.Revision)
 	}
 	if current.Revision == "" {
 		if next.Retired || next.OriginalOwner != "" {

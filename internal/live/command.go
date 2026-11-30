@@ -60,22 +60,38 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	if err := decode(in, &input); err != nil {
 		return err
 	}
-	if (len(input.Base) != 40 && len(input.Base) != 64) || !hexPin(input.Base) || len(input.BaselineSHA) != 64 || !hexPin(input.BaselineSHA) || len(input.CandidateSHA) != 64 || !hexPin(input.CandidateSHA) {
-		return errors.New("expected immutable PR base revision and two lowercase SHA-256 build digests")
+	if err := input.Validate(); err != nil {
+		return err
 	}
 	receipt, snapshot, err := registration.Lookup(*store, *provider, *target, input.PR, input.Identity)
 	if err != nil {
 		return err
 	}
-	req := Request{Input: input, Snapshot: snapshot, Receipt: receipt}
-	data, err := json.Marshal(req)
+	report, err := Collect(input, receipt, snapshot, *routes, *evidence)
 	if err != nil {
 		return err
 	}
-	req.RequestID = fmt.Sprintf("%x", sha256.Sum256(data))
-	command, err := runnerCommand(*routes, receipt.Registration)
+	return json.NewEncoder(out).Encode(report)
+}
+
+func (input Input) Validate() error {
+	if (len(input.Base) != 40 && len(input.Base) != 64) || !hexPin(input.Base) || len(input.BaselineSHA) != 64 || !hexPin(input.BaselineSHA) || len(input.CandidateSHA) != 64 || !hexPin(input.CandidateSHA) {
+		return errors.New("expected immutable PR base revision and two lowercase SHA-256 build digests")
+	}
+	return nil
+}
+
+// Collect runs one obligation from an already pinned population.
+func Collect(input Input, receipt registration.Receipt, snapshot, routes, evidence string) (Report, error) {
+	req := Request{Input: input, Snapshot: snapshot, Receipt: receipt}
+	data, err := json.Marshal(req)
 	if err != nil {
-		return err
+		return Report{}, err
+	}
+	req.RequestID = fmt.Sprintf("%x", sha256.Sum256(data))
+	command, err := runnerCommand(routes, receipt.Registration)
+	if err != nil {
+		return Report{}, err
 	}
 	var delivery []Attempt
 	var transport string
@@ -87,13 +103,13 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 			transport = "runner unavailable or incomplete response"
 		}
 	}
-	attempts, err := observations(*evidence, req.RequestID, delivery)
+	attempts, err := observations(evidence, req.RequestID, delivery)
 	if err != nil {
-		return err
+		return Report{}, err
 	}
 	report := compare(req, attempts)
 	report.Transport = transport
-	return json.NewEncoder(out).Encode(report)
+	return report, nil
 }
 
 func runnerCommand(path string, r registration.Registration) ([]string, error) {

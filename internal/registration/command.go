@@ -15,17 +15,17 @@ type PullRequest struct {
 	Capability string `json:"capability,omitempty"`
 }
 
-type obligation struct {
+type Obligation struct {
 	Receipt
 	Status string `json:"status"`
 }
 
-type snapshot struct {
+type Snapshot struct {
 	Provider    string       `json:"provider"`
 	Target      string       `json:"target"`
 	PR          PullRequest  `json:"pullRequest"`
 	Impact      string       `json:"impact"`
-	Obligations []obligation `json:"obligations"`
+	Obligations []Obligation `json:"obligations"`
 }
 
 func discover(data []byte, store, provider, target string) (any, error) {
@@ -33,26 +33,26 @@ func discover(data []byte, store, provider, target string) (any, error) {
 	if err := decode(data, &pr); err != nil {
 		return nil, err
 	}
-	return pin(store, provider, target, pr)
+	return Pin(store, provider, target, pr)
 }
 
-type pinned struct {
+type Population struct {
 	SnapshotRevision string `json:"snapshotRevision"`
-	snapshot
+	Snapshot
 }
 
-func pin(store, provider, target string, pr PullRequest) (pinned, error) {
+func Pin(store, provider, target string, pr PullRequest) (Population, error) {
 	if pr.Number <= 0 || !revision.MatchString(pr.Head) || (pr.Capability != "" && !name.MatchString(pr.Capability)) {
-		return pinned{}, errors.New("expected a positive PR number, immutable head and optional capability")
+		return Population{}, errors.New("expected a positive PR number, immutable head and optional capability")
 	}
 	if !repo.MatchString(provider) || !name.MatchString(target) {
-		return pinned{}, errors.New("invalid provider or target")
+		return Population{}, errors.New("invalid provider or target")
 	}
 	history, err := load(store)
 	if err != nil {
-		return pinned{}, err
+		return Population{}, err
 	}
-	s := snapshot{provider, target, pr, "unknown", []obligation{}}
+	s := Snapshot{provider, target, pr, "unknown", []Obligation{}}
 	index := history.current()
 	var keys []string
 	for key, item := range index {
@@ -63,26 +63,26 @@ func pin(store, provider, target string, pr PullRequest) (pinned, error) {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		s.Obligations = append(s.Obligations, obligation{index[key], "unverified"})
+		s.Obligations = append(s.Obligations, Obligation{index[key], "unverified"})
 	}
 	if len(keys) > 0 {
 		s.Impact = "unverified"
 	}
 	encoded, err := json.Marshal(s)
 	if err != nil {
-		return pinned{}, err
+		return Population{}, err
 	}
-	return pinned{digest(encoded), s}, nil
+	return Population{digest(encoded), s}, nil
 }
 
 // Lookup returns an in-scope receipt and the population revision it was selected from.
 func Lookup(store, provider, target string, pr PullRequest, identity string) (Receipt, string, error) {
-	pop, err := pin(store, provider, target, pr)
+	pop, err := Pin(store, provider, target, pr)
 	if err != nil {
 		return Receipt{}, "", err
 	}
 	for _, item := range pop.Obligations {
-		if item.key() == identity {
+		if item.Identity() == identity {
 			return item.Receipt, pop.SnapshotRevision, nil
 		}
 	}

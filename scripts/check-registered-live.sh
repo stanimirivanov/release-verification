@@ -13,15 +13,17 @@ clients=(storefront-original catalog-export storefront-corrected)
 for client in "${clients[@]}"; do
   "${build[@]}" -ldflags "-X main.variant=$client" -o "$work/$client" ./cmd/catalog-client
 done
+assess_check="$PWD/scripts/check-provider-assessment.sh"
 cd "$work"
+provider=${RV_PILOT_PROVIDER:-m1/catalog}
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 ssh-keygen -q -t ed25519 -N '' -f key
 echo '[]' > routes
 for client in "${clients[@]}"; do
   printf 'demo/m1/%s %s\n' "$client" "$(cat key.pub)" >> signers
-  jq -n --arg c "m1/$client" --arg rev "$(sha "$client")" --arg a "$(sha runner)" '{
+  jq -n --arg provider "$provider" --arg c "m1/$client" --arg rev "$(sha "$client")" --arg a "$(sha runner)" '{
     owner:"demo",consumer:$c,consumerRevision:$rev,id:"listing",assertion:"retrieves B",assertionRevision:$a,
-    runner:"listing-ci",provider:"m1/catalog",target:"pilot",disclosure:{audience:["pilot-team"],fields:["itemIDs","requestedCursors"]}}' > registration.json
+    runner:"listing-ci",provider:$provider,target:"pilot",disclosure:{audience:[("github:"+$provider)],fields:["outcome","consumer","owner","revisions","assertion","output.itemIDs"]}}' > registration.json
   ssh-keygen -q -Y sign -n rv-registration-v1 -f key < registration.json > sig
   jq -n --rawfile document registration.json --rawfile signature sig '{document:$document,signature:$signature}' |
     ./rv registration publish --store state --signers signers >/dev/null
@@ -31,10 +33,12 @@ for client in "${clients[@]}"; do
 done
 base=$(git hash-object --stdin <<< "synthetic baseline source")
 head=$(git hash-object --stdin <<< "synthetic candidate source")
-run=(./rv live --store state --provider m1/catalog --target pilot --routes routes)
+base=${RV_PILOT_BASE:-$base}
+head=${RV_PILOT_HEAD:-$head}
+run=(./rv live --store state --provider "$provider" --target pilot --routes routes)
 for client in "${clients[@]}"; do
-  jq -n --arg key "demo/m1/$client/listing" --arg b "$base" --arg h "$head" --arg left "$(sha baseline)" --arg right "$(sha candidate)" '{
-    registrationIdentity:$key,pullRequest:{number:20,head:$h},base:$b,baselineSHA256:$left,candidateSHA256:$right}' > "$client.request"
+  jq -n --argjson pr "${RV_PILOT_PR:-20}" --arg key "demo/m1/$client/listing" --arg b "$base" --arg h "$head" --arg left "$(sha baseline)" --arg right "$(sha candidate)" '{
+    registrationIdentity:$key,pullRequest:{number:$pr,head:$h},base:$b,baselineSHA256:$left,candidateSHA256:$right}' > "$client.request"
   "${run[@]}" --evidence retained < "$client.request" > "$client.report"
   jq -e --arg c "$client" '
     (.attempts | length)==2 and .attempts[0].output.itemIDs==["B"] and
@@ -46,6 +50,8 @@ for client in "${clients[@]}"; do
   fi
   jq -c '{consumer:.request.receipt.registration.consumer,finding,observations:[.attempts[].output.itemIDs]}' "$client.report"
 done
+
+"$assess_check" "$provider"
 
 # Redeliver from the authorized route; mutate evidence only in isolated controls.
 jq 'map(.command=["/bin/cat","reply"])' routes > next
