@@ -75,6 +75,9 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 }
 
 func (input Input) Validate() error {
+	if input.Scenario != nil && (input.Scenario.Config == nil || len(input.Scenario.Start) == 0) {
+		return errors.New("scenario requires effective configuration and starting conditions")
+	}
 	if (len(input.Base) != 40 && len(input.Base) != 64) || !hexPin(input.Base) || len(input.BaselineSHA) != 64 || !hexPin(input.BaselineSHA) || len(input.CandidateSHA) != 64 || !hexPin(input.CandidateSHA) {
 		return errors.New("expected immutable PR base revision and two lowercase SHA-256 build digests")
 	}
@@ -83,12 +86,7 @@ func (input Input) Validate() error {
 
 // Collect runs one obligation from an already pinned population.
 func Collect(input Input, receipt registration.Receipt, snapshot, routes, evidence string) (Report, error) {
-	req := Request{Input: input, Snapshot: snapshot, Receipt: receipt}
-	data, err := json.Marshal(req)
-	if err != nil {
-		return Report{}, err
-	}
-	req.RequestID = fmt.Sprintf("%x", sha256.Sum256(data))
+	req := makeRequest(input, receipt, snapshot)
 	command, err := runnerCommand(routes, receipt.Registration)
 	if err != nil {
 		return Report{}, err
@@ -172,4 +170,22 @@ func invoke(command []string, req Request) ([]Attempt, error) {
 		return nil, err
 	}
 	return result.Attempts, nil
+}
+
+// Retained revalidates the original request's ledger, including any later
+// contradictory deliveries. Attempt and request identities stay intact.
+func Retained(input Input, receipt registration.Receipt, originalSnapshot, evidence string) (Report, error) {
+	req := makeRequest(input, receipt, originalSnapshot)
+	attempts, err := observations(evidence, req.RequestID, nil)
+	if err != nil {
+		return Report{}, err
+	}
+	return compare(req, attempts), nil
+}
+
+func makeRequest(input Input, receipt registration.Receipt, snapshot string) Request {
+	req := Request{Input: input, Snapshot: snapshot, Receipt: receipt}
+	data, _ := json.Marshal(req)
+	req.RequestID = fmt.Sprintf("%x", sha256.Sum256(data))
+	return req
 }

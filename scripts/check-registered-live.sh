@@ -14,6 +14,7 @@ for client in "${clients[@]}"; do
   "${build[@]}" -ldflags "-X main.variant=$client" -o "$work/$client" ./cmd/catalog-client
 done
 assess_check="$PWD/scripts/check-provider-assessment.sh"
+history_check="$PWD/scripts/check-assessment-history.sh"
 cd "$work"
 provider=${RV_PILOT_PROVIDER:-m1/catalog}
 sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -52,6 +53,7 @@ for client in "${clients[@]}"; do
 done
 
 "$assess_check" "$provider"
+"$history_check" "$provider"
 
 # Redeliver from the authorized route; mutate evidence only in isolated controls.
 jq 'map(.command=["/bin/cat","reply"])' routes > next

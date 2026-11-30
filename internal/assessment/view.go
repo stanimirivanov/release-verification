@@ -12,10 +12,10 @@ import (
 )
 
 type row struct {
-	consumerKey                                                                          string // groups checks for a supported revision without disclosing its identity
-	Consumer, Owner, Expected, ConsumerRevision, AssertionRevision, RegistrationRevision string
-	Status, Gap                                                                          string
-	Observations                                                                         []string
+	consumerKey                                                                                      string // groups checks for a supported revision without disclosing its identity
+	Consumer, Owner, Expected, ConsumerRevision, AssertionRevision, RegistrationRevision, ReusedFrom string
+	Status, Gap                                                                                      string
+	Observations                                                                                     []string
 }
 
 func visibleRows(pop registration.Population, reports []*live.Report) []row {
@@ -42,6 +42,9 @@ func visibleRows(pop registration.Population, reports []*live.Report) []row {
 			r.RegistrationRevision = item.Revision
 		}
 		if report := reports[i]; report != nil {
+			if allows("revisions") && report.Request.Snapshot != pop.SnapshotRevision {
+				r.ReusedFrom = report.Request.Snapshot
+			}
 			r.Status = report.Finding
 			if r.Status == "unresolved" {
 				r.Status = "unverified"
@@ -147,7 +150,7 @@ func surfaces(rows []row, p publication, pop registration.Population, input live
 			fmt.Fprintf(&detail, " · %s", code(r.Consumer))
 		}
 		detail.WriteString("\n\n")
-		for _, field := range [][2]string{{"Owner", r.Owner}, {"Expected", r.Expected}, {"Consumer revision", r.ConsumerRevision}, {"Assertion revision", r.AssertionRevision}, {"Registration revision", r.RegistrationRevision}, {"Missing evidence", r.Gap}} {
+		for _, field := range [][2]string{{"Owner", r.Owner}, {"Expected", r.Expected}, {"Consumer revision", r.ConsumerRevision}, {"Assertion revision", r.AssertionRevision}, {"Registration revision", r.RegistrationRevision}, {"Evidence reused from population", r.ReusedFrom}, {"Missing evidence", r.Gap}} {
 			if field[1] != "" {
 				fmt.Fprintf(&detail, "- %s: %s\n", field[0], code(field[1]))
 			}

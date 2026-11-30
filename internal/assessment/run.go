@@ -8,12 +8,21 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
 
+	"github.com/stanimirivanov/release-verification/internal/filestate"
 	"github.com/stanimirivanov/release-verification/internal/live"
 	"github.com/stanimirivanov/release-verification/internal/registration"
 )
 
 type publication struct {
+	Generation int    `json:"generation"`
+	Assessment string `json:"assessment"`
+	Step       int    `json:"step"`
+	Target     string `json:"target"`
 	Repository string `json:"repository"`
 	PR         int    `json:"pr"`
 	Head       string `json:"head"`
@@ -29,28 +38,96 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	store := f.String("store", "", "registry directory")
 	routes := f.String("routes", "", "trusted runner routes")
 	evidence := f.String("evidence", "", "private attempt directory")
+	follow := f.String("follow", "", "watch an atomically replaced PR request file until removal")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
 	if f.NArg() != 0 || *store == "" || *routes == "" || *evidence == "" {
 		return errors.New("assess requires --provider, --target, --store, --routes and --evidence")
 	}
-	var input live.Input
-	d := json.NewDecoder(in)
-	d.DisallowUnknownFields()
-	if err := d.Decode(&input); err != nil {
-		return err
+	c := coordinator{*provider, *target, *store, *routes, *evidence}
+	var mu sync.Mutex
+	emit := func(p publication) error {
+		mu.Lock()
+		defer mu.Unlock()
+		return json.NewEncoder(out).Encode(p)
 	}
-	if err := d.Decode(new(any)); err != io.EOF || input.Identity != "" {
-		return errors.New("expected one whole-population PR request")
+	if *follow != "" {
+		return c.follow(*follow, emit)
 	}
-	if err := input.Validate(); err != nil {
-		return err
-	}
-	pop, err := registration.Pin(*store, *provider, *target, input.PR)
+	j, err := c.admit(in, 0)
 	if err != nil {
 		return err
 	}
+	return c.run(j, emit)
+}
+
+type coordinator struct{ provider, target, store, routes, evidence string }
+
+func (c coordinator) follow(path string, emit func(publication) error) (result error) {
+	var workers sync.WaitGroup
+	var last int
+	var pr int
+	failures := make(chan error, 1)
+	defer func() {
+		workers.Wait()
+		select {
+		case err := <-failures:
+			result = errors.Join(result, err)
+		default:
+		}
+	}()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		file, err := os.Open(path)
+		if errors.Is(err, os.ErrNotExist) && last != 0 {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		j, err := c.admit(file, pr)
+		file.Close()
+		if err != nil {
+			return err
+		}
+		pr = j.Input.PR.Number
+		if last != j.Generation {
+			last = j.Generation
+			workers.Add(1)
+			go func() {
+				defer workers.Done()
+				if err := c.run(j, emit); err != nil {
+					select {
+					case failures <- err:
+					default:
+					}
+				}
+			}()
+		}
+		select {
+		case err := <-failures:
+			return err
+		case <-ticker.C:
+		}
+	}
+}
+
+func (c coordinator) run(j job, emit func(publication) error) error {
+	dir := j.dir()
+	lock, err := filestate.Lock(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	var final publication
+	if found, err := read(filepath.Join(dir, "final.json"), &final); err != nil {
+		return err
+	} else if found {
+		return emit(final)
+	}
+	pop, input := j.Population, j.Input
 	type completion struct {
 		index  int
 		report live.Report
@@ -60,17 +137,30 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	// Queue the whole population before waiting. A slow runner cannot prevent
 	// completed checks from reaching the publisher or exhaust local process slots.
 	jobs := make(chan int, len(results))
-	for i := range results {
+	outstanding := 0
+	for i, item := range pop.Obligations {
+		request := j.request(item)
+		reused, err := c.reuse(j, request, item.Receipt)
+		if err != nil {
+			return err
+		}
+		if reused != nil {
+			results[i] = reused
+			if err := j.remember(request, item.Receipt, reused); err != nil {
+				return err
+			}
+			continue
+		}
 		jobs <- i
+		outstanding++
 	}
 	close(jobs)
-	for range min(8, len(results)) {
+	for range min(8, outstanding) {
 		go func() {
 			for i := range jobs {
 				item := pop.Obligations[i]
-				request := input
-				request.Identity = item.Identity()
-				report, err := live.Collect(request, item.Receipt, pop.SnapshotRevision, *routes, *evidence)
+				request := j.request(item)
+				report, err := live.Collect(request, item.Receipt, pop.SnapshotRevision, c.routes, c.evidence)
 				if err != nil {
 					report = live.Report{Finding: "unresolved", Reason: "no usable runner evidence"}
 				}
@@ -80,30 +170,47 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	}
 	var previous string
 	for completed := 0; ; completed++ {
-		page := render(pop, input, results)
+		page := render(pop, input, results, j.ID)
+		page.Generation = j.Generation
+
+		page.Target = c.target
+		if completed == outstanding {
+			if err := filestate.Write(filepath.Join(dir, "final.json"), page); err != nil {
+				return err
+			}
+		}
 		if page.Revision != previous {
-			if err := json.NewEncoder(out).Encode(page); err != nil {
+			if err := emit(page); err != nil {
 				return err
 			}
 			previous = page.Revision
 		}
-		if completed == len(results) {
+		if completed == outstanding {
 			return nil
 		}
 		delivery := <-done
+		item := pop.Obligations[delivery.index]
+		if err := j.remember(j.request(item), item.Receipt, &delivery.report); err != nil {
+			return err
+		}
 		results[delivery.index] = &delivery.report
 	}
 }
 
-func render(pop registration.Population, input live.Input, results []*live.Report) publication {
+func render(pop registration.Population, input live.Input, results []*live.Report, assessment string) publication {
 	rows := visibleRows(pop, results)
 	// Bind the public revision to its precise scope, build pins and disclosed evidence.
 	raw, _ := json.Marshal(struct {
-		Population, Base, Baseline, Candidate string
-		Rows                                  []row
-	}{pop.SnapshotRevision, input.Base, input.BaselineSHA, input.CandidateSHA, rows})
+		Population, Base, Baseline, Candidate, Assessment string
+		Rows                                              []row
+	}{pop.SnapshotRevision, input.Base, input.BaselineSHA, input.CandidateSHA, assessment, rows})
 	revision := fmt.Sprintf("%x", sha256.Sum256(raw))
-	p := publication{Repository: pop.Provider, PR: pop.PR.Number, Head: pop.PR.Head, Revision: revision}
+	p := publication{Assessment: assessment, Repository: pop.Provider, PR: pop.PR.Number, Head: pop.PR.Head, Revision: revision}
+	for _, row := range rows {
+		if row.Status != "pending" {
+			p.Step++
+		}
+	}
 	p.Summary, p.Detail = surfaces(rows, p, pop, input)
 	return p
 }
