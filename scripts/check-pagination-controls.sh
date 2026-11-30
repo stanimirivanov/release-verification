@@ -29,12 +29,19 @@ for control in missing-result wrong-digest broken-import replay-disagreement; do
       cp "$bundle" "$dir/fixture.tar.gz"
       ;;
     broken-import)
-      # Change just the candidate HAR and rebind the digest so the bad
-      # artifact reaches the Microcks importer rather than the hash check.
+      # Rebind the manifest and archive digests so Microcks sees the malformed HAR.
       mkdir "$dir/members"
       tar -xzf "$bundle" -C "$dir/members"
       echo 'invalid HAR' > "$dir/members/candidate.har"
-      tar -czf "$dir/fixture.tar.gz" -C "$dir/members" catalog.openapi.yaml replay-metadata.yaml baseline.har candidate.har manifest.json
+      members=(catalog.openapi.yaml replay-metadata.yaml baseline.har candidate.har manifest.json)
+      if [[ $(jq -er .version "$dir/members/manifest.json") == 2 ]]; then
+        har_sha=$(sha256sum "$dir/members/candidate.har" | cut -d' ' -f1)
+        jq --arg sha "$har_sha" '(.sources[] | select(.variant=="candidate") | .harSHA256) = $sha' \
+          "$dir/members/manifest.json" > "$dir/manifest.json"
+        mv "$dir/manifest.json" "$dir/members/manifest.json"
+        members+=(baseline-source.json candidate-source.json)
+      fi
+      tar -czf "$dir/fixture.tar.gz" -C "$dir/members" "${members[@]}"
       expected=$(sha256sum "$dir/fixture.tar.gz" | cut -d' ' -f1)
       jq --arg sha "$expected" '.bundleSHA256=$sha' "$fixture/pagination-case.json" > "$dir/pagination-case.json"
       ;;

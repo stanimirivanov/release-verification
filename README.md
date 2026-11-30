@@ -37,7 +37,9 @@ Use the evidence directory from the provider verification run. The command print
 go run ./cmd/package-catalog -evidence "$RV_EVIDENCE_DIR" -out "$RV_EVIDENCE_DIR"
 ```
 
-The archive contains the shared OpenAPI contract, separate baseline and candidate HAR files, Microcks dispatch metadata, and a versioned manifest identifying the source builds and scenario. Packaging keeps the pilot's item IDs and substitutes `page-1` for the captured continuation cursor in both the response and the following request. The canonical host, entry timestamps and archive headers make the output reproducible.
+The archive contains the shared OpenAPI contract, separate baseline and candidate HAR files, Microcks dispatch metadata, and a versioned manifest. Packaging validates each original body against the contract before selecting the item IDs, optional continuation cursor, and synthetic scan count. It substitutes `page-1` for the continuation cursor in the response and following request. The canonical host, entry timestamps and archive headers make the output reproducible.
+
+The v2 manifest identifies the scenario and pins the contract, provider binaries, sanitized source exchanges and HAR assignments by SHA-256. The sanitized source files retain the full allowed response before reduction. Replay validates the manifest before importing its assigned HARs. Historical v1 bundles still replay with their pinned runner and evidence. The current reader reports that their raw capture is unavailable because v1 recorded only a source description.
 
 For each variant, start a fresh Microcks instance, import `catalog.openapi.yaml` as the primary artifact, then import that variant's HAR and finally `replay-metadata.yaml` as secondary artifacts. Applying the dispatcher last restricts responses to that capture. Run `go test -count=1 -v ./pilot -run '^TestPackagedReplay$'` to exercise this sequence with the live providers offline during replay. With `RV_EVIDENCE_DIR` set, the test retains the verified archive.
 
@@ -45,7 +47,7 @@ For each variant, start a fresh Microcks instance, import `catalog.openapi.yaml`
 
 Run `go test -count=1 -v ./pilot -run '^TestReduceCatalog$'` with Docker running. Set `RV_EVIDENCE_DIR` to retain the original and reduced archives and `consumer-reduction.json`.
 
-The test records the three consumer binaries against both live builds, waits for every provider process to exit, then runs the same binaries against fresh Microcks endpoints for each proposed fixture. A trial must produce schema-valid pages and match all six live item lists and ordered cursor requests. The report records each trial’s digest and verdict alongside the live findings.
+The test records the three consumer binaries against both live builds, waits for every provider process to exit, then runs the same binaries against fresh Microcks endpoints for each proposed fixture. It first compares every field in the sanitized responses, including the scan count, with only the documented cursor substitution. A reduction trial must produce schema-valid pages and match all six live item lists and ordered cursor requests. The report records each trial’s digest and verdict alongside the live findings.
 
 The pilot tries two field deletions. Removing the optional synthetic scan count preserves the failure and controls. Removing the continuation cursor leaves the first page schema-valid but prevents Export and corrected Storefront from reaching item B. The reducer records that trial as unverified and retains the last verified bundle.
 
@@ -59,6 +61,6 @@ Download the provider run’s `catalog-provider-evidence` artifact under `eviden
 go run ./cmd/rv replay --bundle "evidence/run-3/$SHA256.tar.gz" --sha256 "$SHA256" --out replay-result
 ```
 
-Replay starts isolated Microcks containers and rebuilds the three pinned clients. It requires Docker and the producer’s Go build environment. The JSON verdict in `replay-result/shared-regression.json` records each simulated outcome. A digest mismatch, failed import, missing output or disagreement produces incomplete evidence and a nonzero exit. The provider artifact retains the per-run live and replay evidence, reduced archives, and negative-control results.
+Replay starts isolated Microcks containers and rebuilds the three pinned clients. It requires Docker and the producer’s Go build environment. The JSON verdict in `replay-result/shared-regression.json` records each simulated outcome. A digest mismatch, failed import, missing output or disagreement produces incomplete evidence and a nonzero exit. The provider artifact retains the per-run live and replay evidence and reduced archives. Each producer run also saves the exact synthetic source exchanges in `captures/`, with response bodies encoded as base64 to preserve their bytes. The run’s `capture-provenance.json` links the raw file digests to the sanitized source digests in the manifest. The consumer replay artifact contains the sanitized archive and case only.
 
 For one fresh producer case, run `go run ./cmd/rv compare --out evidence/run-1`. For an independent Actions rerun, dispatch **Consumer pagination replay** at the producer revision with its run ID, artifact ID and reduced bundle SHA-256. The provider workflow also calls this consumer workflow automatically after uploading the artifact.

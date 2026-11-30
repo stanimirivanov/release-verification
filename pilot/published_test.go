@@ -108,7 +108,7 @@ func TestPublishedPagination(t *testing.T) {
 		binaries[p.Consumer] = buildVariant(t, t.Context(), "catalog-client", p.Consumer)
 	}
 	var agreed, complete bool
-	report.Evidence, agreed = replayMatrix(t, bundle, c.Live, binaries)
+	report.Evidence, agreed = replayMatrix(t, bundle, c.Live, binaries, false)
 	report.Findings, complete = findings(c, report.Evidence)
 	for _, cell := range report.Evidence.Cells {
 		if cell.Error == "" && !cell.Agrees {

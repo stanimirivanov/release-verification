@@ -1,54 +1,36 @@
 package pilot
 
 import (
-	"archive/tar"
 	"bytes"
-	"compress/gzip"
 	"context"
-	"encoding/json"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 	"time"
 
 	microcks "microcks.io/testcontainers-go"
 )
 
-// Import only members of the archive under test into the simulator.
-func unpackPilot(t *testing.T, archive []byte) string {
+// Verify provenance before staging the files that Microcks will import.
+func unpackPilot(t *testing.T, archive []byte) (string, *catalogBundle) {
 	t.Helper()
-	dir := t.TempDir()
-	gz, err := gzip.NewReader(bytes.NewReader(archive))
+	bundle, err := readCatalogBundle(archive)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("incomplete: %v", err)
 	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	names := []string{"catalog.openapi.yaml", "replay-metadata.yaml", "baseline.har", "candidate.har", "manifest.json"}
+	dir := t.TempDir()
+	names := []string{"catalog.openapi.yaml", "replay-metadata.yaml"}
+	for _, source := range bundle.manifest.Sources {
+		names = append(names, source.HAR)
+	}
 	for _, name := range names {
-		h, err := tr.Next()
-		if err != nil || h.Name != name || h.Typeflag != tar.TypeReg || h.Size > 1<<20 {
-			t.Fatalf("expected archive member %s: %v", name, err)
-		}
-		b, err := io.ReadAll(tr)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The published pilot executes only the versioned contract and dispatcher.
-		if (name == "replay-metadata.yaml" && !bytes.Equal(b, dispatchBytes)) || (name == "catalog.openapi.yaml" && !bytes.Equal(b, contractBytes)) {
-			t.Fatalf("unexpected %s for this runner revision", name)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), bundle.files[name], 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := tr.Next(); err != io.EOF {
-		t.Fatal("unexpected archive content")
-	}
-	return dir
+	return dir, bundle
 }
 
 func TestPackagedReplay(t *testing.T) {
@@ -75,8 +57,8 @@ func TestPackagedReplay(t *testing.T) {
 	if err != nil || !bytes.Equal(bundle, again) || digest(bundle) != digest(again) {
 		t.Fatal("bundle did not reproduce", err)
 	}
-	dir := unpackPilot(t, bundle)
-	for _, capture := range captures {
+	dir, packaged := unpackPilot(t, bundle)
+	for i, capture := range packaged.captures {
 		t.Run("replay-"+capture.Variant, func(t *testing.T) {
 			ctx := t.Context()
 			mc, err := microcks.Run(ctx, microcksImage, microcks.WithMainArtifact(filepath.Join(dir, "catalog.openapi.yaml")))
@@ -114,7 +96,7 @@ func TestPackagedReplay(t *testing.T) {
 					t.Fatalf("unmatched query %s: HTTP %d %s %v", query, resp.StatusCode, data, err)
 				}
 			}
-			har := capture.Variant + ".har"
+			har := packaged.manifest.Sources[i].HAR
 			// A secondary artifact for another service may be ignored by Microcks.
 			good, err := os.ReadFile(filepath.Join(dir, har))
 			if err != nil {
@@ -135,27 +117,10 @@ func TestPackagedReplay(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(replay) != len(capture.Exchanges) {
-				t.Fatalf("unexpected replay length %d", len(replay))
+			if err := compareCatalogPages(capture.Exchanges, replay); err != nil {
+				t.Fatal(err)
 			}
-			for i, r := range replay {
-				var got, want page
-				if err := json.Unmarshal(r.Body, &got); err != nil {
-					t.Fatal(err)
-				}
-				if err := json.Unmarshal(capture.Exchanges[i].Body, &want); err != nil {
-					t.Fatal(err)
-				}
-				if want.Next != "" {
-					want.Next = "page-1"
-				}
-				cursor := ""
-				if i > 0 {
-					cursor = "page-1"
-				}
-				if got.Items == nil || !slices.Equal(got.Items, want.Items) || got.Next != want.Next || r.Cursor != cursor || r.Status != capture.Exchanges[i].Status {
-					t.Fatalf("page %d: %+v, expected %+v", i, got, want)
-				}
+			for _, r := range replay {
 				t.Logf("cursor %q HTTP %d %s", r.Cursor, r.Status, r.Body)
 			}
 			checkUnmatched("category=selected&cursor=unknown")
