@@ -1,4 +1,4 @@
-// Command rv runs the pilot's Go integration tests as local and CI entry points.
+// Command rv provides registration and pagination CI entry points.
 package main
 
 import (
@@ -8,11 +8,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"github.com/stanimirivanov/release-verification/internal/registration"
 )
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: rv compare|replay [flags]")
+		return fmt.Errorf("usage: rv registration|compare|replay [flags]")
+	}
+	if args[0] == "registration" {
+		return registration.Run(args[1:], os.Stdin, os.Stdout)
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	out := flags.String("out", "catalog-evidence", "evidence directory")

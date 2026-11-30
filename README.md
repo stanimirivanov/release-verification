@@ -6,6 +6,8 @@ Start with the [project proposal](docs/proposal.md) and [implementation plan](do
 
 The [documentation map](docs/README.md) covers architecture, terminology and decisions. See [contributing](CONTRIBUTING.md) for the project workflow.
 
+See [consumer registration](docs/registration.md) to publish a reviewed obligation and discover it for a provider PR.
+
 ## Verify the pilot providers
 
 With Go 1.27.4 and a running Docker engine, run the following from the repository root. Use an empty evidence directory for each run.
