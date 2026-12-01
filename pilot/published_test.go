@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -97,8 +99,17 @@ func TestPublishedPagination(t *testing.T) {
 		t.Fatal(err)
 	}
 	report.CaseSHA = digest(data)
-	if c.Revision == "" || c.Revision != os.Getenv("RV_REVISION") || c.Bundle != digest(bundle) || len(c.Live) != 3 {
+	if c.Bundle != digest(bundle) || len(c.Live) != 3 {
 		t.Fatal("incomplete: case identity or matrix mismatch")
+	}
+	packaged, err := readCatalogBundle(bundle)
+	if err != nil {
+		t.Fatalf("incomplete: %v", err)
+	}
+	report.Evidence.BundleSHA = packaged.sha
+	report.Evidence.CaptureProvenance = packaged.provenanceStatus()
+	if c.Revision == "" || c.Revision != os.Getenv("RV_REVISION") {
+		t.Fatal("incomplete: runner revision mismatch")
 	}
 	binaries := map[string]string{}
 	for _, p := range c.Live {
@@ -108,7 +119,7 @@ func TestPublishedPagination(t *testing.T) {
 		binaries[p.Consumer] = buildVariant(t, t.Context(), "catalog-client", p.Consumer)
 	}
 	var agreed, complete bool
-	report.Evidence, agreed = replayMatrix(t, bundle, c.Live, binaries)
+	report.Evidence, agreed = replayMatrix(t, packaged, c.Live, binaries, false)
 	report.Findings, complete = findings(c, report.Evidence)
 	for _, cell := range report.Evidence.Cells {
 		if cell.Error == "" && !cell.Agrees {
@@ -160,5 +171,61 @@ func publishCase(t *testing.T, out string, c paginationCase, e replayEvidence) {
 	fmt.Fprintf(f, "\x60\x60\x60sh\ngo run ./cmd/rv replay --bundle evidence/run-3/%s.tar.gz --sha256 %s\n\x60\x60\x60\n", c.Bundle, c.Bundle)
 	if err := os.WriteFile(filepath.Join(out, "summary.md"), f.Bytes(), 0644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestHistoricalProvenanceSurvivesRunnerMismatch(t *testing.T) {
+	captures := catalogCaptures()
+	archive, err := PackageCatalog(captures[0], captures[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	packaged, err := readCatalogBundle(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	useLegacyManifest(&packaged.manifest, packaged.files)
+	packaged.files["manifest.json"], err = json.Marshal(packaged.manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members []bundleFile
+	for name, data := range packaged.files {
+		members = append(members, bundleFile{name, data})
+	}
+	archive, err = writeBundleArchive(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	path, err := WriteBundle(dir, archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := digest(archive)
+	writeReport(t, dir, "pagination-case.json", paginationCase{Revision: strings.Repeat("a", 40), Bundle: sha, Live: make([]livePair, 3)})
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestPublishedPagination$")
+	cmd.Env = append(os.Environ(), "RV_BUNDLE="+path, "RV_SHA256="+sha, "RV_EVIDENCE_DIR="+dir, "RV_REVISION="+strings.Repeat("b", 40))
+	output, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("historical case bypassed its runner pin: %s", output)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "shared-regression.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Status   string
+		Evidence replayEvidence `json:"replay"`
+	}
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != "incomplete" || report.Evidence.BundleSHA != sha ||
+		report.Evidence.CaptureProvenance != "historical raw capture unavailable" || len(report.Evidence.Cells) != 0 {
+		t.Fatalf("unexpected historical admission report: %s", data)
+	}
+	if !bytes.Contains(output, []byte("runner revision mismatch")) {
+		t.Fatalf("expected the runner pin to stop replay: %s", output)
 	}
 }

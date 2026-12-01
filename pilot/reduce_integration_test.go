@@ -9,41 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/santhosh-tekuri/jsonschema/v6"
-	"go.yaml.in/yaml/v3"
 	microcks "microcks.io/testcontainers-go"
 )
-
-// The catalog response uses the JSON Schema object/array/string subset of
-// OpenAPI 3.0. Compile that response directly from the bundled contract.
-func responseSchema(t *testing.T, dir string) *jsonschema.Schema {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, "catalog.openapi.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]any
-	if err := yaml.Unmarshal(b, &doc); err != nil {
-		t.Fatal(err)
-	}
-	var node any = doc
-	for _, key := range []string{"paths", "/items", "get", "responses", "200", "content", "application/json", "schema"} {
-		obj, ok := node.(map[string]any)
-		if !ok || obj[key] == nil {
-			t.Fatalf("contract missing %q", key)
-		}
-		node = obj[key]
-	}
-	c := jsonschema.NewCompiler()
-	if err := c.AddResource("urn:catalog:schema", node); err != nil {
-		t.Fatal(err)
-	}
-	schema, err := c.Compile("urn:catalog:schema")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return schema
-}
 
 type replayCell struct {
 	AssertionOutcome string          `json:"assertionOutcome,omitempty"`
@@ -58,39 +25,34 @@ type replayCell struct {
 }
 
 type replayEvidence struct {
-	BundleSHA    string       `json:"bundleSHA256"`
-	SchemaErrors []string     `json:"schemaErrors,omitempty"`
-	Cells        []replayCell `json:"cells"`
+	BundleSHA         string       `json:"bundleSHA256"`
+	CaptureProvenance string       `json:"captureProvenance"`
+	SchemaErrors      []string     `json:"schemaErrors,omitempty"`
+	PageErrors        []string     `json:"pageErrors,omitempty"`
+	Cells             []replayCell `json:"cells"`
+	pages             [2][]Exchange
 }
 
-func replayMatrix(t *testing.T, bundle []byte, live []livePair, binaries map[string]string) (replayEvidence, bool) {
+func replayMatrix(t *testing.T, packaged *catalogBundle, live []livePair, binaries map[string]string, fullPages bool) (replayEvidence, bool) {
 	t.Helper()
-	dir := unpackPilot(t, bundle)
-	var manifest struct {
-		Sources []bundleSource `json:"sources"`
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	if len(manifest.Sources) != 2 {
-		t.Fatal("incomplete: missing capture provenance")
-	}
+	dir := stageCatalogBundle(t, packaged)
 	for _, p := range live {
 		for i, source := range []liveAttempt{p.Baseline, p.Candidate} {
-			capture := manifest.Sources[i]
+			capture := packaged.manifest.Sources[i]
 			if capture.Variant != source.Provider || capture.ProviderSHA != source.ProviderSHA {
 				t.Fatalf("incomplete: %s capture identity mismatch", source.Provider)
 			}
 		}
 	}
-	schema := responseSchema(t, dir)
-	evidence := replayEvidence{BundleSHA: digest(bundle)}
+
+	schema, err := catalogResponseSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence := replayEvidence{BundleSHA: packaged.sha, CaptureProvenance: packaged.provenanceStatus()}
 	verified := true
-	for _, variant := range []string{"baseline", "candidate"} {
+	for i, capture := range packaged.manifest.Sources {
+		variant := capture.Variant
 		t.Run(variant, func(t *testing.T) {
 			mc, err := microcks.Run(t.Context(), microcksImage, microcks.WithMainArtifact(filepath.Join(dir, "catalog.openapi.yaml")))
 			if err != nil {
@@ -103,7 +65,7 @@ func replayMatrix(t *testing.T, bundle []byte, live []livePair, binaries map[str
 					t.Error(err)
 				}
 			}()
-			for _, name := range []string{variant + ".har", "replay-metadata.yaml"} {
+			for _, name := range []string{capture.HAR, "replay-metadata.yaml"} {
 				status, err := mc.ImportAsSecondaryArtifact(t.Context(), filepath.Join(dir, name))
 				if err != nil || status != 201 {
 					t.Fatalf("import %s: %d %v", name, status, err)
@@ -116,6 +78,13 @@ func replayMatrix(t *testing.T, bundle []byte, live []livePair, binaries map[str
 			pages, err := Observe(t.Context(), endpoint)
 			if err != nil {
 				t.Fatal(err)
+			}
+			evidence.pages[i] = pages
+			if fullPages {
+				if err := compareCatalogPages(packaged.captures[i].Exchanges, pages); err != nil {
+					verified = false
+					evidence.PageErrors = append(evidence.PageErrors, variant+": "+err.Error())
+				}
 			}
 			for _, p := range pages {
 				var body any
@@ -169,15 +138,25 @@ func TestReduceCatalog(t *testing.T) {
 		}
 	}
 	var attempts []replayEvidence
+	var provenanceIndex string
 	reduced, trials, err := ReduceCatalog(captures[0], captures[1], func(bundle []byte) (bool, error) {
-		if out != "" && len(attempts) == 0 {
+		original := len(attempts) == 0
+		packaged, err := readCatalogBundle(bundle)
+		if err != nil {
+			return false, err
+		}
+		if out != "" && original {
 			if _, err := WriteBundle(out, bundle); err != nil {
+				return false, err
+			}
+			provenanceIndex, err = retainComparisonCaptures(out, captures, packaged)
+			if err != nil {
 				return false, err
 			}
 		}
 		var evidence replayEvidence
 		var agrees bool
-		if !t.Run(fmt.Sprintf("trial-%d", len(attempts)), func(t *testing.T) { evidence, agrees = replayMatrix(t, bundle, live, binaries) }) {
+		if !t.Run(fmt.Sprintf("trial-%d", len(attempts)), func(t *testing.T) { evidence, agrees = replayMatrix(t, packaged, live, binaries, original) }) {
 			return false, fmt.Errorf("replay setup or execution failed")
 		}
 		attempts = append(attempts, evidence)
@@ -192,12 +171,13 @@ func TestReduceCatalog(t *testing.T) {
 			}
 		}
 		writeReport(t, out, "consumer-reduction.json", struct {
-			Live     []livePair       `json:"live"`
-			Contract string           `json:"contractSHA256"`
-			Reduced  string           `json:"reducedBundleSHA256"`
-			Trials   []ReductionTrial `json:"trials"`
-			Replays  []replayEvidence `json:"replays"`
-		}{live, digest(contractBytes), reducedSHA, trials, attempts})
+			Live            []livePair       `json:"live"`
+			Contract        string           `json:"contractSHA256"`
+			Reduced         string           `json:"reducedBundleSHA256"`
+			ProvenanceIndex string           `json:"captureProvenanceIndex,omitempty"`
+			Trials          []ReductionTrial `json:"trials"`
+			Replays         []replayEvidence `json:"replays"`
+		}{live, digest(contractBytes), reducedSHA, provenanceIndex, trials, attempts})
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -205,6 +185,31 @@ func TestReduceCatalog(t *testing.T) {
 	if len(trials) != 3 || !trials[0].Verified || trials[1].Field != "scannedCount" || !trials[1].Verified || trials[2].Field != "nextCursor" || trials[2].Verified || digest(reduced) != trials[1].Digest {
 		t.Fatalf("unexpected reduction: %+v", trials)
 	}
+	// The separate accepted trial may omit the scan count, with every other
+	// observed response field and cursor unchanged.
+	for i, original := range attempts[0].pages {
+		expected := make([]Exchange, len(original))
+		for j, x := range original {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(x.Body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := fields["scannedCount"]; !ok {
+				t.Fatalf("missing scan count in %s original page %d", catalogVariants[i], j+1)
+			}
+			delete(fields, "scannedCount")
+			var err error
+			x.Body, err = json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected[j] = x
+		}
+		if err := compareCatalogPages(expected, attempts[1].pages[i]); err != nil {
+			t.Fatalf("%s scan-count reduction: %v", catalogVariants[i], err)
+		}
+	}
+
 	// Removing the cursor is schema-valid but prevents the two healthy clients
 	// reaching B. The original Storefront still returns its observed empty list.
 	broken := attempts[2]
