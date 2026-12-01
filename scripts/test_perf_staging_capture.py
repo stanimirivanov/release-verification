@@ -19,7 +19,7 @@ import uuid
 
 from perf_staging_capture import (
     CatalogRecorder, CaptureError, bounded_process, capture, encoded, file_sha256, instant,
-    expected_observation, record, recorder_exited, sanitize_page,
+    expected_observation, publish_capture, record, recorder_exited, sanitize_page,
 )
 
 
@@ -109,6 +109,22 @@ class RecorderPersistenceTest(unittest.IsolatedAsyncioTestCase):
         result = json.loads((scratch / "result.json").read_bytes())
         self.assertEqual(result, {"failure": "paired catalog digests differ"})
         reader.assert_awaited_once()
+
+
+class PublishedCaptureTest(unittest.TestCase):
+    def test_single_page_capture_retains_the_owner_observation(self):
+        capture = Path(self.enterContext(tempfile.TemporaryDirectory())) / "capture"
+        observation = expected_observation(1, 1)
+        result = {
+            "har": {"log": {"entries": []}},
+            "observation": observation,
+            "snapshot": {},
+            "validationTimes": ["2026-12-01T10:00:30Z", "2026-12-01T10:00:31Z"],
+        }
+        publish_capture(capture, result, "b" * 64, "a" * 64)
+        traversal = json.loads((capture / "traversal.json").read_bytes())
+        self.assertEqual(traversal["outcome"], "passed")
+        self.assertEqual(traversal["observation"], observation)
 
 
 class RecorderScopeTest(unittest.TestCase):

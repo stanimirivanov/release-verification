@@ -17,11 +17,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stanimirivanov/release-verification/internal/microcksfixture"
 	client "microcks.io/go-client"
 	microcks "microcks.io/testcontainers-go"
 )
 
-const microcksImage = "quay.io/microcks/microcks-uber:1.16.0@sha256:0e487a792d542595fe718ec278d22ad9f5f954bb2d84446388d570ca4452b618"
+const microcksImage = microcksfixture.Image
 
 func fileDigest(path string) (string, error) {
 	data, err := os.ReadFile(path)

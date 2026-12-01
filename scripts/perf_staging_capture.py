@@ -425,7 +425,7 @@ def load_seed(seed_path):
     return seed, [item for page in json.loads(seed) for item in page["items"]]
 
 
-def publish_capture(export, result, provider_sha, reader_sha, *, paired=False, multi=False):
+def publish_capture(export, result, provider_sha, reader_sha, *, multi=False):
     har = encoded(result["har"])
     metadata = {
         "schemaVersion": 1,
@@ -438,9 +438,8 @@ def publish_capture(export, result, provider_sha, reader_sha, *, paired=False, m
         "snapshot": result["snapshot"],
         "validationTimes": result["validationTimes"],
         "outcome": result["observation"]["outcome"],
+        "observation": result["observation"],
     }
-    if paired:
-        metadata["observation"] = result["observation"]
     export.mkdir(mode=0o700)
     (export / "catalog.har").write_bytes(har)
     (export / "traversal.json").write_bytes(encoded(metadata))
@@ -517,7 +516,7 @@ def capture_comparison(mitmdump, baseline, candidate, reader, seed_path, out):
             digest = result["catalogDigest"]
             if catalog_digests.setdefault(declared, digest) != digest:
                 raise CaptureError(f"{name}: paired catalog digests differ")
-            publish_capture(export / name, result, provider_sha, reader_sha, paired=True, multi=declared == 3)
+            publish_capture(export / name, result, provider_sha, reader_sha, multi=declared == 3)
         place_export(export, out)
 
 

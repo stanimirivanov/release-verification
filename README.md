@@ -112,7 +112,7 @@ their results agree. It contains:
   order, their integrity digest and the original snapshot window. The
   short-lived snapshot ID becomes the fixture alias `staging-catalog`.
 - `traversal.json`, the traversal UUID, Perfeng binary SHA-256, Argus reader
-  and assertion binary SHA-256, HAR SHA-256, snapshot window and result.
+  and assertion binary SHA-256, HAR SHA-256, snapshot window and Argus observation.
   `validationTimes` holds the actual catalog validation time followed by the
   final freshness check time, both in UTC and at the precision observed by Argus.
 
@@ -133,6 +133,62 @@ RV_STAGING_PROVIDER="$PERFENG_TEST" RV_STAGING_READER="$ARGUS_PILOT" \
   RV_STAGING_SEED="$PERFENG_SEED" \
   python3 -B -m unittest discover -s scripts -p 'test_perf_staging_capture.py' -v
 ```
+
+## Replay the single-page staging capture after expiry
+
+Use the exact Argus executable pinned in the capture's `readerRevision`. For
+fresh captures, build a pilot that supports `--staging-replay-endpoint` and
+capture the traversal as above. The capture command stops and reaps the
+disposable Perfeng and recorder processes before it returns. Use a local Linux
+Docker daemon and wait until the original `snapshot.validUntil` recorded in
+`traversal.json` has passed.
+
+```sh
+go run ./cmd/rv package-staging --capture evidence/staging-single \
+  --out evidence/staging-bundle.json
+sha256sum evidence/staging-bundle.json
+go run ./cmd/rv replay-staging --bundle evidence/staging-bundle.json \
+  --sha256 "$EXPECTED_BUNDLE_SHA256" --runner "$ARGUS_PILOT" \
+  --out evidence/staging-replay.json
+```
+
+Set `EXPECTED_BUNDLE_SHA256` to the recorded bundle digest. The deterministic
+bundle preserves the sanitized HAR byte-for-byte, binds its SHA-256 to the
+traversal and records the exact GET route and empty query. The importer
+checks the recorder's HAR envelope and the reviewed synthetic single-page
+fixture. It verifies the original generation and expiry timestamps against
+the traversal and validates the ordering of both clock readings.
+
+Replay imports the fixture and its explicit dispatcher into the pinned
+Microcks image on a fresh internal Docker network. Release Verification checks
+that Microcks rejects unknown cursors, extra query parameters and other methods
+and paths. It probes the pinned runner's help once to select its replay protocol.
+If the runner supports `--staging-replay-endpoint`, Argus requests the response
+through a loopback relay. Release Verification checks the body from Microcks
+byte-for-byte against the HAR before forwarding it. An earlier runner that
+advertises only `--staging-verify` receives the verified Microcks JSON body
+and the recorded clock readings in its standard-input fixture. Both protocols
+execute the pinned reader and assertion with the original clock readings.
+A failed attempt keeps its selected protocol.
+
+The report records the protocol, replay start time, original snapshot window,
+clock readings, exact Microcks body digest and Argus observation. Captures with
+a recorded observation use `full-observation` agreement, which compares the
+outcome and the observation digest. Earlier captures with only the recorded
+outcome use `outcome` agreement. A completed assertion that differs from live
+evidence records `replayAgreement: "disagreed"`. Identity, import and interrupted
+replay errors leave verification incomplete. On SIGINT or SIGTERM, replay
+cancels the active work, runs bounded cleanup and writes the final report.
+
+Run the Go qualification using the stopped capture and its runner:
+
+```sh
+RV_STAGING_CAPTURE="$PWD/evidence/staging-single" RV_STAGING_READER="$ARGUS_PILOT" \
+  go test -count=1 -v ./cmd/rv -run '^TestStaging'
+```
+
+Set `RV_STAGING_PROTOCOL=verified-microcks-body` when qualifying an earlier
+capture with its original runner.
 
 ## Capture the Perfeng staging pagination comparison
 
