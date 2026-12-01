@@ -38,14 +38,15 @@ type group struct {
 }
 
 type episode struct {
-	ID            string     `json:"id"`
-	ArchiveSHA256 string     `json:"archiveSHA256"`
-	Cohort        string     `json:"cohort"`
-	FeatureCutoff time.Time  `json:"featureCutoff"`
-	CompletedAt   *time.Time `json:"completedAt,omitempty"`
-	Pairs         []string   `json:"pairs"`
-	Exclusions    []string   `json:"exclusions"`
-	History       []string   `json:"history"`
+	ID               string     `json:"id"`
+	ArchiveSHA256    string     `json:"archiveSHA256"`
+	EnrollmentSHA256 string     `json:"enrollmentSHA256,omitempty"`
+	Cohort           string     `json:"cohort"`
+	FeatureCutoff    time.Time  `json:"featureCutoff"`
+	CompletedAt      *time.Time `json:"completedAt,omitempty"`
+	Pairs            []string   `json:"pairs"`
+	Exclusions       []string   `json:"exclusions"`
+	History          []string   `json:"history"`
 }
 
 var repoName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -152,6 +153,19 @@ func episodeID(a archive) string {
 	}, "/")
 }
 
+func enrollmentDigest(e enrollment) (string, error) {
+	e.CompletedAt = nil
+	return jsonDigest(e)
+}
+
+func jsonDigest(value any) (string, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
 func reviewArchive(a archive) (episode, error) {
 	id := episodeID(a)
 	source := sourceEvidence{enrollment: a.enrollment}
@@ -175,7 +189,11 @@ func reviewArchive(a archive) (episode, error) {
 	if string(pinned) != string(rechecked) {
 		return episode{}, fmt.Errorf("archive %s does not match rechecked evidence", id)
 	}
-	e := episode{ID: id, ArchiveSHA256: fmt.Sprintf("%x", sha256.Sum256(pinned)),
+	enrollmentSHA256, err := enrollmentDigest(a.enrollment)
+	if err != nil {
+		return episode{}, err
+	}
+	e := episode{ID: id, EnrollmentSHA256: enrollmentSHA256, ArchiveSHA256: fmt.Sprintf("%x", sha256.Sum256(pinned)),
 		Cohort: a.Lineage.Cohort, FeatureCutoff: a.Lineage.EnrolledAt, CompletedAt: a.CompletedAt,
 		Exclusions: a.Exclusions, History: []string{},
 	}
@@ -233,6 +251,14 @@ func holdoutCensus(frozen splitManifest, archives []archive) (census, error) {
 	reviewed, err := buildSplit(archives)
 	if err != nil {
 		return census{}, err
+	}
+	// Older split manifests predate a separate enrollment-only digest.
+	for i := range reviewed.Groups {
+		for j := range reviewed.Groups[i].Episodes {
+			if i < len(frozen.Groups) && j < len(frozen.Groups[i].Episodes) && frozen.Groups[i].Episodes[j].EnrollmentSHA256 == "" {
+				reviewed.Groups[i].Episodes[j].EnrollmentSHA256 = ""
+			}
+		}
 	}
 	if !reflect.DeepEqual(frozen, reviewed) {
 		return census{}, errors.New("archives do not match the frozen split")
