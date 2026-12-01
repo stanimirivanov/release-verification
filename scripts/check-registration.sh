@@ -197,6 +197,11 @@ printf '\n' >> benchmark/microcks-registration.json
 git commit -qam 'Review a later scoped registration'
 later_commit=$(git rev-parse HEAD)
 later_digest=$(sha256sum benchmark/microcks-registration.json | cut -d ' ' -f 1)
+LC_ALL=C sed "s/lists all items/lists all items$(printf '\377')/" ../publisher-approved.json > benchmark/microcks-registration.json
+git commit -qam 'Use invalid UTF-8 in the assertion'
+invalid_commit=$(git rev-parse HEAD)
+invalid_digest=$(sha256sum benchmark/microcks-registration.json | cut -d ' ' -f 1)
+reject bash "$publisher_source" "$invalid_commit" "$invalid_digest"
 git checkout -q --detach "$approved_commit"
 reject bash "$publisher_source" "$later_commit" "$later_digest"
 echo 'Protected registration publisher scope and source checks passed.'
