@@ -23,19 +23,24 @@ type paginationCase struct {
 var pilotOwners = map[string]string{"storefront-original": "Storefront", "storefront-corrected": "Storefront", "catalog-export": "Catalog Export"}
 
 type caseRow struct {
-	Consumer string `json:"consumer"`
-	Owner    string `json:"owner"`
-	Finding  string `json:"finding"`
+	Consumer     string            `json:"consumer"`
+	Owner        string            `json:"owner"`
+	Finding      string            `json:"finding"`
+	LiveFinding  string            `json:"liveFinding"`
+	Reproduction map[string]string `json:"reproduction"`
 }
 
 func findings(c paginationCase, replay replayEvidence) ([]caseRow, bool) {
 	type key struct{ consumer, variant string }
 	cells := make(map[key]replayCell)
-	complete := len(c.Live) == len(pilotOwners) && replay.BundleSHA == c.Bundle && len(replay.SchemaErrors) == 0
+	complete := len(c.Live) == len(pilotOwners) && replay.BundleSHA == c.Bundle &&
+		len(replay.SchemaErrors) == 0 && len(replay.SchemaDiagnostics) == 0 &&
+		len(replay.PageErrors) == 0 && len(replay.Failures) == 0
 	for _, cell := range replay.Cells {
 		k := key{cell.Consumer, cell.Provider}
 		if _, exists := cells[k]; exists {
 			complete = false
+			cell.Error = "duplicate observation"
 		}
 		cells[k] = cell
 	}
@@ -44,25 +49,80 @@ func findings(c paginationCase, replay replayEvidence) ([]caseRow, bool) {
 	for _, p := range c.Live {
 		owner := pilotOwners[p.Consumer]
 		var outputs [2]*ConsumerOutput
+		reproduction := make(map[string]string, len(catalogVariants))
 		for i, source := range []liveAttempt{p.Baseline, p.Candidate} {
-			variant := []string{"baseline", "candidate"}[i]
+			variant := catalogVariants[i]
 			k := key{p.Consumer, variant}
 			cell := cells[k]
 			delete(cells, k)
-			if source.Provider == variant && source.Error == "" && cell.Error == "" &&
-				cell.ConsumerSHA == p.ConsumerSHA && cell.ProviderSHA == source.ProviderSHA &&
-				ReplayAgrees(source.Output, cell.Output) {
+			reproduction[variant] = "incomplete"
+			if replay.hasInvalidPage(cell) || source.Provider != variant || source.Error != "" || cell.Error != "" ||
+				cell.ConsumerSHA != p.ConsumerSHA || cell.ProviderSHA != source.ProviderSHA ||
+				PaginationAssertion(source.Output) == "interrupted" || PaginationAssertion(cell.Output) == "interrupted" {
+				continue
+			}
+			reproduction[variant] = "disagreed"
+			if ReplayAgrees(source.Output, cell.Output) {
+				reproduction[variant] = "agreed"
 				outputs[i] = cell.Output
 			}
 		}
 		finding := ClassifyImpact(outputs[0], outputs[1])
-		if owner == "" || seen[p.Consumer] || !slices.Equal(p.Expected, []string{"B"}) || finding == "incomplete" || finding != p.Finding || finding != ClassifyImpact(p.Baseline.Output, p.Candidate.Output) {
+		liveFinding := ClassifyImpact(p.Baseline.Output, p.Candidate.Output)
+		if owner == "" || seen[p.Consumer] || !slices.Equal(p.Expected, []string{"B"}) || finding == "incomplete" || finding != p.Finding || finding != liveFinding {
 			complete = false
 		}
 		seen[p.Consumer] = true
-		rows = append(rows, caseRow{p.Consumer, owner, finding})
+		rows = append(rows, caseRow{p.Consumer, owner, finding, liveFinding, reproduction})
 	}
 	return rows, complete && len(cells) == 0
+}
+
+func TestFindingsPreserveReplayObservationsOutsideFailureScope(t *testing.T) {
+	liveBaseline := &ConsumerOutput{ItemIDs: []string{"B"}, RequestedCursors: []string{""}}
+	liveOriginal := &ConsumerOutput{ItemIDs: []string{}, RequestedCursors: []string{""}}
+	liveExport := &ConsumerOutput{ItemIDs: []string{"B"}, RequestedCursors: []string{"", "C"}}
+	replayExport := &ConsumerOutput{ItemIDs: []string{"B"}, RequestedCursors: []string{"", "page-1"}}
+	var c paginationCase
+	e := replayEvidence{
+		SchemaDiagnostics: []schemaDiagnostic{{"candidate", 2, "page-1", "invalid nextCursor"}},
+		Failures: []replayFailure{
+			{Stage: "consumer identity", Variant: "baseline", Artifact: "storefront-corrected", Error: "missing binary"},
+			{Stage: "microcks cleanup", Variant: "candidate", Error: "cleanup deadline exceeded"},
+		},
+	}
+	for _, consumer := range []string{"storefront-original", "catalog-export", "storefront-corrected"} {
+		p := livePair{
+			Consumer: consumer, ConsumerSHA: consumer + "-sha", Expected: []string{"B"},
+			Baseline:  liveAttempt{Provider: "baseline", ProviderSHA: "baseline-sha", Output: liveBaseline},
+			Candidate: liveAttempt{Provider: "candidate", ProviderSHA: "candidate-sha", Output: liveExport},
+			Finding:   "passed",
+		}
+		candidate := replayExport
+		if consumer == "storefront-original" {
+			p.Candidate.Output = liveOriginal
+			p.Finding = "newly exposed failure"
+			candidate = liveOriginal
+		}
+		c.Live = append(c.Live, p)
+		e.Cells = append(e.Cells, replayCell{Consumer: consumer, ConsumerSHA: p.ConsumerSHA, Provider: "candidate", ProviderSHA: p.Candidate.ProviderSHA, Output: candidate})
+		if consumer != "storefront-corrected" {
+			e.Cells = append(e.Cells, replayCell{Consumer: consumer, ConsumerSHA: p.ConsumerSHA, Provider: "baseline", ProviderSHA: p.Baseline.ProviderSHA, Output: liveBaseline})
+		}
+	}
+	got, complete := findings(c, e)
+	if complete || len(got) != 3 {
+		t.Fatalf("got %+v, complete=%v", got, complete)
+	}
+	for i, want := range []struct{ finding, baseline, candidate string }{
+		{"newly exposed failure", "agreed", "agreed"},
+		{"incomplete", "agreed", "incomplete"},
+		{"incomplete", "incomplete", "incomplete"},
+	} {
+		if got[i].Finding != want.finding || got[i].Reproduction["baseline"] != want.baseline || got[i].Reproduction["candidate"] != want.candidate {
+			t.Errorf("%s: got %+v; want %+v", got[i].Consumer, got[i], want)
+		}
+	}
 }
 
 func TestPublishedPagination(t *testing.T) {
@@ -77,11 +137,13 @@ func TestPublishedPagination(t *testing.T) {
 		ReplayAgreement     string         `json:"replayAgreement"`
 		ProviderConformance string         `json:"providerConformance"`
 		Status              string         `json:"status"`
+		Stage               string         `json:"stage,omitempty"`
 		CaseSHA             string         `json:"caseSHA256,omitempty"`
 		Evidence            replayEvidence `json:"replay"`
 		Findings            []caseRow      `json:"findings,omitempty"`
-	}{Status: "incomplete", ReplayAgreement: "unavailable", ProviderConformance: "not evaluated",
+	}{Status: "incomplete", Stage: "replay inputs", ReplayAgreement: "unavailable", ProviderConformance: "not evaluated",
 		AssessmentRevision: os.Getenv("RV_ASSESSMENT_REVISION"), LiveFinding: os.Getenv("RV_LIVE_FINDING")}
+	writeReport(t, out, "shared-regression.json", report)
 	defer func() { writeReport(t, out, "shared-regression.json", report) }()
 	bundle, err := os.ReadFile(path)
 	if err != nil {
@@ -111,19 +173,25 @@ func TestPublishedPagination(t *testing.T) {
 	if c.Revision == "" || c.Revision != os.Getenv("RV_REVISION") {
 		t.Fatal("incomplete: runner revision mismatch")
 	}
+	report.Stage = "consumer build"
 	binaries := map[string]string{}
 	for _, p := range c.Live {
 		if pilotOwners[p.Consumer] == "" || binaries[p.Consumer] != "" {
 			t.Fatal("incomplete: invalid consumer registration")
 		}
-		binaries[p.Consumer] = buildVariant(t, t.Context(), "catalog-client", p.Consumer)
+		binary, err := buildVariant(t, t.Context(), "catalog-client", p.Consumer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binaries[p.Consumer] = binary
 	}
 	var agreed, complete bool
 	report.Evidence, agreed = replayMatrix(t, packaged, c.Live, binaries, false)
 	report.Findings, complete = findings(c, report.Evidence)
-	for _, cell := range report.Evidence.Cells {
-		if cell.Error == "" && !cell.Agrees {
+	for _, row := range report.Findings {
+		if row.Reproduction["baseline"] == "disagreed" || row.Reproduction["candidate"] == "disagreed" {
 			report.ReplayAgreement = "disagreed"
+			break
 		}
 	}
 	for i := range report.Evidence.Cells {
@@ -131,10 +199,12 @@ func TestPublishedPagination(t *testing.T) {
 		cell.AssertionOutcome = PaginationAssertion(cell.Output)
 	}
 	if !agreed || !complete {
+		report.Stage = report.Evidence.failureStage()
 		t.Fatal("incomplete: replay differs from published case")
 	}
 	report.ReplayAgreement = "agreed"
 	report.Status = "verified"
+	report.Stage = ""
 }
 
 func publishCase(t *testing.T, out string, c paginationCase, e replayEvidence) {
@@ -150,7 +220,10 @@ func publishCase(t *testing.T, out string, c paginationCase, e replayEvidence) {
 		c.Live[i].Candidate.Endpoint = ""
 	}
 	writeReport(t, out, "pagination-case.json", c)
-	caseSHA := fileDigest(t, filepath.Join(out, "pagination-case.json"))
+	caseSHA, err := fileDigest(filepath.Join(out, "pagination-case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := new(bytes.Buffer)
 	fmt.Fprintf(f, "## Catalog pagination\n\nRunner revision `%s` · case SHA-256 `%s`\n\n", c.Revision, caseSHA)
 	fmt.Fprintln(f, "| Owner | Consumer / binary SHA-256 | Expected IDs | Live baseline → candidate | Replay baseline → candidate | Finding |\n|---|---|---|---|---|---|")
@@ -167,11 +240,23 @@ func publishCase(t *testing.T, out string, c paginationCase, e replayEvidence) {
 		}
 		fmt.Fprintf(f, "| %s | %s / `%s` | %q | %q → %q | %q → %q | %s |\n", rows[i].Owner, p.Consumer, p.ConsumerSHA, p.Expected, p.Baseline.Output.ItemIDs, p.Candidate.Output.ItemIDs, got[0], got[1], rows[i].Finding)
 	}
-	fmt.Fprintf(f, "\nProvider binaries (SHA-256) baseline `%s`, candidate `%s`.\n\nFrom this runner revision, with the artifact extracted under evidence/:\n\n", c.Live[0].Baseline.ProviderSHA, c.Live[0].Candidate.ProviderSHA)
-	fmt.Fprintf(f, "\x60\x60\x60sh\ngo run ./cmd/rv replay --bundle evidence/run-3/%s.tar.gz --sha256 %s\n\x60\x60\x60\n", c.Bundle, c.Bundle)
-	if err := os.WriteFile(filepath.Join(out, "summary.md"), f.Bytes(), 0644); err != nil {
+	fmt.Fprintf(f, "\nProvider binaries (SHA-256) baseline `%s`, candidate `%s`.\n\n", c.Live[0].Baseline.ProviderSHA, c.Live[0].Candidate.ProviderSHA)
+	bundleDir, replayOut := out, out
+	if downloadDir := os.Getenv("RV_REPLAY_DOWNLOAD_DIR"); downloadDir != "" {
+		bundleDir, replayOut = downloadDir, "replay-result"
+		fmt.Fprintln(f, "Check out this runner revision and extract the artifact under `evidence/`.")
+	} else {
+		fmt.Fprintln(f, "Run this command from the repository root at this runner revision.")
+	}
+	fmt.Fprintf(f, "\n\x60\x60\x60sh\ngo run ./cmd/rv replay --bundle %s --sha256 %s --out %s\n\x60\x60\x60\n",
+		shellWord(filepath.Join(bundleDir, c.Bundle+".tar.gz")), c.Bundle, shellWord(replayOut))
+	if err := writeArtifact(filepath.Join(out, "summary.md"), f.Bytes()); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func shellWord(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 func TestHistoricalProvenanceSurvivesRunnerMismatch(t *testing.T) {

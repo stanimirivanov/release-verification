@@ -6,7 +6,7 @@ mkdir -p "$out"
 for attempt in 1 2 3; do
   dir="$out/run-$attempt"
   mkdir "$dir"
-  go run ./cmd/rv compare --out "$dir"
+  RV_REPLAY_DOWNLOAD_DIR="evidence/run-$attempt" go run ./cmd/rv compare --out "$dir"
 done
 # Replay the final published case through the same command as consumer CI.
 dir="$out/run-3"

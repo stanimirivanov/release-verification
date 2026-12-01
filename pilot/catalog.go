@@ -66,19 +66,25 @@ type Exchange struct {
 // Observe follows continuation cursors until the provider returns a terminal
 // page. An empty collection is a valid intermediate response.
 func Observe(ctx context.Context, endpoint string) ([]Exchange, error) {
-	var trace []Exchange
-	err := walkPages(ctx, endpoint, func(exchange Exchange, _ page) bool {
-		trace = append(trace, exchange)
-		return true
-	})
+	trace, err := observePages(ctx, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
 	return trace, nil
 }
 
-// A visitor returns false when its consumer has finished reading.
-func walkPages(ctx context.Context, endpoint string, visit func(Exchange, page) bool) error {
+func observePages(ctx context.Context, endpoint string, inspect func(Exchange)) ([]Exchange, error) {
+	var trace []Exchange
+	err := walkPages(ctx, endpoint, inspect, func(exchange Exchange, _ page) bool {
+		trace = append(trace, exchange)
+		return true
+	})
+	return trace, err
+}
+
+// Inspect sees each successful HTTP response before decoding its body. A
+// visitor returns false when its consumer has finished reading.
+func walkPages(ctx context.Context, endpoint string, inspect func(Exchange), visit func(Exchange, page) bool) error {
 	seen := map[string]bool{}
 	cursor := ""
 	for {
@@ -106,6 +112,10 @@ func walkPages(ctx context.Context, endpoint string, visit func(Exchange, page) 
 		if resp.StatusCode != 200 {
 			return fmt.Errorf("%s: %s", req.URL, resp.Status)
 		}
+		exchange := Exchange{req.URL.String(), cursor, resp.StatusCode, body}
+		if inspect != nil {
+			inspect(exchange)
+		}
 		var p page
 		if err := json.Unmarshal(body, &p); err != nil {
 			return err
@@ -113,7 +123,7 @@ func walkPages(ctx context.Context, endpoint string, visit func(Exchange, page) 
 		if p.Items == nil {
 			return fmt.Errorf("%s: missing items array", req.URL)
 		}
-		if !visit(Exchange{req.URL.String(), cursor, resp.StatusCode, body}, p) {
+		if !visit(exchange, p) {
 			return nil
 		}
 		cursor = p.Next

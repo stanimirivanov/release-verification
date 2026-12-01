@@ -23,28 +23,34 @@ import (
 
 const microcksImage = "quay.io/microcks/microcks-uber:1.16.0@sha256:0e487a792d542595fe718ec278d22ad9f5f954bb2d84446388d570ca4452b618"
 
-func fileDigest(t *testing.T, path string) string {
-	t.Helper()
+func fileDigest(path string) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal(err)
+		return "", err
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
-func buildVariant(t *testing.T, ctx context.Context, command, variant string) string {
+func buildVariant(t *testing.T, ctx context.Context, command, variant string) (string, error) {
 	t.Helper()
 	binary := filepath.Join(t.TempDir(), command)
 	build := exec.CommandContext(ctx, "go", "build", "-trimpath", "-buildvcs=false", "-ldflags", "-X main.variant="+variant, "-o", binary, "../cmd/"+command)
 	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build: %v: %s", err, output)
+		return "", fmt.Errorf("build %s %s: %w: %s", command, variant, err, output)
 	}
-	return binary
+	return binary, nil
 }
 
 func startProvider(t *testing.T, ctx context.Context, variant string) (endpoint, digest string) {
 	t.Helper()
-	binary := buildVariant(t, ctx, "catalog", variant)
+	binary, err := buildVariant(t, ctx, "catalog", variant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha, err := fileDigest(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.CommandContext(ctx, binary, "-listen", "127.0.0.1:0")
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
@@ -59,7 +65,7 @@ func startProvider(t *testing.T, ctx context.Context, variant string) (endpoint,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.TrimSpace(line), fileDigest(t, binary)
+	return strings.TrimSpace(line), sha
 }
 
 func portOf(t *testing.T, endpoint string) int {
@@ -137,6 +143,10 @@ func TestLiveConformance(t *testing.T) {
 					t.Error(err)
 				}
 			}()
+			sha, err := fileDigest(contract)
+			if err != nil {
+				t.Fatal(err)
+			}
 			evidence := struct {
 				Variant   string             `json:"variant"`
 				Build     string             `json:"providerSHA256"`
@@ -145,7 +155,7 @@ func TestLiveConformance(t *testing.T) {
 				Exchanges []Exchange         `json:"exchanges"`
 				Result    *client.TestResult `json:"conformance"`
 				Control   *client.TestResult `json:"malformedControl,omitempty"`
-			}{variant, build, fileDigest(t, contract), microcksImage, trace, checkSchema(t, ctx, mc, port, true), nil}
+			}{variant, build, sha, microcksImage, trace, checkSchema(t, ctx, mc, port, true), nil}
 			if malformed != nil {
 				evidence.Control = checkSchema(t, ctx, mc, portOf(t, malformed.URL), false)
 			}
