@@ -69,6 +69,7 @@ func TestReduceStagingWithPinnedReader(t *testing.T) {
 			Outcome, FixtureSHA256, DeclaredCatalogSHA256, RemovedResourceID string
 			DeclaredResources, ServedResources, RunnerExitCode               int
 			Requests                                                         []traversedRequest
+			ClosedTransport                                                  struct{ BaselineAgreement, TrialOutcome string }
 		}
 	}
 	readStagingJSON(t, filepath.Join(out, "reduction.json"), &report)
@@ -114,6 +115,7 @@ func TestReduceStagingWithPinnedReader(t *testing.T) {
 	trial := report.BaselineResourceTrial
 	trialPath := filepath.Join(out, "baseline-resource-trial.json")
 	if trial.Outcome != "rejected" || trial.RunnerExitCode != 1 || trial.DeclaredResources != 208 ||
+		trial.ClosedTransport.BaselineAgreement != "agreed" || trial.ClosedTransport.TrialOutcome != "rejected" ||
 		trial.ServedResources != 207 || trial.RemovedResourceID != "pilot-env-99" ||
 		trial.DeclaredCatalogSHA256 != "66f4993003178b784d8d919b69e533929da61e613c450067d19c911d36f6ad4f" ||
 		trial.FixtureSHA256 != stagingReductionFileSHA(t, trialPath) || trial.FixtureSHA256 == digest || len(trial.Requests) != 3 {

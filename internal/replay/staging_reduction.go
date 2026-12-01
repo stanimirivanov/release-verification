@@ -50,12 +50,18 @@ type stagingResourceTrial struct {
 	FixtureSHA256         string                   `json:"fixtureSHA256"`
 	RemovedResourceID     string                   `json:"removedResourceID"`
 	DeclaredResources     int                      `json:"declaredResources"`
-	ServedResources       int                      `json:"servedResources"`
+	ServedResources       int                      `json:"servedResources,omitempty"`
 	DeclaredCatalogSHA256 string                   `json:"declaredCatalogSHA256"`
 	RunnerExitCode        int                      `json:"runnerExitCode,omitempty"`
 	RunnerMessage         string                   `json:"runnerMessage,omitempty"`
 	Requests              []stagingRequestEvidence `json:"requests,omitempty"`
+	ClosedTransport       *stagingResourceRecheck  `json:"closedTransport,omitempty"`
 	Reason                string                   `json:"reason"`
+}
+
+type stagingResourceRecheck struct {
+	BaselineAgreement string `json:"baselineAgreement,omitempty"`
+	TrialOutcome      string `json:"trialOutcome,omitempty"`
 }
 
 type stagingPageItems struct {
@@ -94,16 +100,22 @@ func ReduceStaging(args []string) (result error) {
 	if f.NArg() != 0 || *source == "" || !digest.MatchString(*sourceSHA) || *duplicate == "" || *runner == "" || *out == "" {
 		return errors.New("reduce-staging requires --bundle, --sha256, --duplicate-baseline, --runner and --out")
 	}
-	if err := os.Mkdir(*out, 0700); err != nil {
+	target := filepath.Clean(*out)
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		if err == nil {
+			err = &os.PathError{Op: "publish", Path: target, Err: os.ErrExist}
+		}
 		return err
 	}
+	staged, err := os.MkdirTemp(filepath.Dir(target), ".staging-reduction-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(staged)
+	var accepted []byte
 	report := stagingReductionReport{Status: "incomplete", Stage: "bundle identity", SourceSHA256: *sourceSHA}
-	reportPath := filepath.Join(*out, "reduction.json")
-	if err := filestate.Write(reportPath, report); err != nil {
-		return err
-	}
 	defer func() {
-		result = errors.Join(result, filestate.Write(reportPath, report))
+		result = errors.Join(result, publishStagingReduction(staged, target, report, accepted))
 	}()
 
 	data, err := readInput(*source, 8<<20)
@@ -122,7 +134,7 @@ func ReduceStaging(args []string) (result error) {
 	baseline := prepared[0]
 	report.Stage = "duplicate equivalence"
 	report.DuplicateBaseline = &stagingDuplicateTrial{Outcome: "incomplete"}
-	traversal, har, err := loadStagingCapture(*duplicate, reportPath)
+	traversal, har, err := loadStagingCapture(*duplicate, filepath.Join(target, "reduction.json"))
 	if err != nil {
 		return err
 	}
@@ -142,7 +154,7 @@ func ReduceStaging(args []string) (result error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	started := time.Now().UTC()
-	scratch, err := os.MkdirTemp(*out, ".reduction-*")
+	scratch, err := os.MkdirTemp("", "rv-staging-reduction-runner-*")
 	if err != nil {
 		return err
 	}
@@ -162,7 +174,7 @@ func ReduceStaging(args []string) (result error) {
 	}
 
 	report.Stage = "retained comparison replay"
-	replayPath := filepath.Join(*out, "accepted-replay.json")
+	replayPath := filepath.Join(staged, "accepted-replay.json")
 	comparison := stagingComparisonReport{Status: "incomplete", BundleSHA: *sourceSHA}
 	initStagingComparisonReport(&comparison, started, prepared)
 	err = replayPreparedStagingComparison(ctx, executable, protocol, replayPath, prepared, &comparison, microcksfixture.RunIsolated)
@@ -172,24 +184,30 @@ func ReduceStaging(args []string) (result error) {
 	report.DuplicateBaseline.Outcome = "removed"
 
 	report.Stage = "baseline resource trial"
-	if err := runStagingResourceTrial(ctx, &report, baseline, executable, *out, started); err != nil {
+	if err := runStagingResourceTrial(ctx, &report, baseline, executable, staged, started); err != nil {
 		return err
 	}
 
 	report.Stage = "accepted bundle publication"
-	staged := filepath.Join(scratch, "accepted-bundle.json")
-	if err := os.WriteFile(staged, data, 0600); err != nil {
-		return err
-	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Rename(staged, filepath.Join(*out, "accepted-bundle.json")); err != nil {
-		return err
-	}
+	accepted = data
 	report.AcceptedSHA256 = *sourceSHA
 	report.Status, report.Stage = "verified", "complete"
 	return nil
+}
+
+func publishStagingReduction(staged, target string, report stagingReductionReport, accepted []byte) error {
+	if err := filestate.Write(filepath.Join(staged, "reduction.json"), report); err != nil {
+		return err
+	}
+	if report.Status == "verified" {
+		if err := os.WriteFile(filepath.Join(staged, "accepted-bundle.json"), accepted, 0600); err != nil {
+			return err
+		}
+	}
+	return publishReductionDirectory(staged, target)
 }
 
 func recordStagingRetention(report *stagingReductionReport, prepared []preparedStagingCase) error {
@@ -272,7 +290,7 @@ func runStagingResourceTrial(ctx context.Context, report *stagingReductionReport
 	}
 	evidence := &stagingResourceTrial{
 		Outcome: "incomplete", FixtureSHA256: SHA256(wire), RemovedResourceID: removed.Reference.ID,
-		DeclaredResources: page.Snapshot.TotalItems, ServedResources: page.Snapshot.TotalItems - 1,
+		DeclaredResources:     page.Snapshot.TotalItems,
 		DeclaredCatalogSHA256: page.Snapshot.Reference.SHA256,
 		Reason:                "Removing the resource leaves the original count and catalog digest claiming the complete snapshot.",
 	}
@@ -293,6 +311,51 @@ func runStagingResourceTrial(ctx context.Context, report *stagingReductionReport
 	if err != nil {
 		return fmt.Errorf("baseline resource trial: %w", err)
 	}
-	evidence.Outcome, evidence.RunnerExitCode, evidence.RunnerMessage = "rejected", 1, stagingReaderUnverifiedMessage
+	if err := recheckStagingResourceTrial(ctx, runner, baseline, trial, evidence); err != nil {
+		return fmt.Errorf("baseline resource trial: %w", err)
+	}
+	evidence.Outcome, evidence.Stage = "rejected", "complete"
+	evidence.RunnerExitCode, evidence.RunnerMessage = 1, stagingReaderUnverifiedMessage
+	evidence.ServedResources = page.Snapshot.TotalItems - 1
+	return nil
+}
+
+func recheckStagingResourceTrial(ctx context.Context, runner string, baseline, trial preparedStagingCase,
+	evidence *stagingResourceTrial,
+) error {
+	// Both sequences already matched the Microcks responses byte-for-byte.
+	// Use a parent deadline shorter than Argus's own timeout so its generic
+	// diagnostic cannot establish rejection after an internal deadline.
+	verify := func(c preparedStagingCase) (stagingObservation, error) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		observed, err := replayClosedStagingTraversal(ctx, runner, c.spec.claimedPages,
+			c.Matching, c.exchanges, c.Traversal.ValidationTimes)
+		if ctx.Err() != nil {
+			return observed, ctx.Err()
+		}
+		return observed, err
+	}
+
+	evidence.Stage = "closed-transport baseline"
+	observed, err := verify(baseline)
+	if err != nil {
+		return fmt.Errorf("closed-transport baseline: %w", err)
+	}
+	source := baseline.Traversal
+	baselineReport := stagingReport{LiveOutcome: source.Outcome, LiveObservation: source.ObservationSHA}
+	if err := agreeStagingObservation(&baselineReport, observed); err != nil {
+		return fmt.Errorf("closed-transport baseline: %w", err)
+	}
+	evidence.ClosedTransport = &stagingResourceRecheck{BaselineAgreement: baselineReport.Agreement}
+
+	evidence.Stage = "closed-transport resource trial"
+	if _, err := verify(trial); !errors.Is(err, errStagingReaderUnverified) {
+		if err != nil {
+			return fmt.Errorf("closed-transport resource trial: %w", err)
+		}
+		return errors.New("closed-transport reader returned an observation for the resource removal trial")
+	}
+	evidence.ClosedTransport.TrialOutcome = "rejected"
 	return nil
 }

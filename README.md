@@ -289,10 +289,11 @@ four-capture matrix with its original runner.
 
 ## Reduce the staging pagination comparison
 
-Keep both Perfeng providers stopped and use the exact Argus executable pinned
-in the comparison. Reduction requires a runner with multi-page HTTP replay.
-Supply one duplicate baseline capture as a separate input. It must match the
-retained baseline's sanitized HAR, traversal metadata and live observation.
+Keep both Perfeng providers stopped. Use a Linux host with local Docker and the
+exact Argus executable pinned in the comparison. Reduction requires a runner
+with multi-page HTTP replay and closed-transport verification. Supply one
+duplicate baseline capture as a separate input. It must match the retained
+baseline's sanitized HAR, traversal metadata and live observation.
 
 ```sh
 cp -R evidence/staging-comparison/baseline evidence/staging-duplicate-baseline
@@ -304,25 +305,28 @@ go run ./cmd/rv reduce-staging --bundle evidence/staging-comparison-bundle.json 
 
 Use a new evidence directory for each attempt. The command removes the extra
 three-exchange copy and replays the seven retained exchanges through isolated
-Microcks instances with Argus. It publishes the verified result as
-`accepted-bundle.json` using the exact bytes and digest of the original
-four-traversal bundle. The reduction is measured against the bundle plus the
-duplicate capture, from ten exchanges to seven.
+Microcks instances with Argus. The reduction is measured against the bundle
+plus the duplicate capture, from ten exchanges to seven. The command publishes
+the result directory atomically after writing the reports and artifacts. On
+success, `accepted-bundle.json` has the exact bytes and digest of the original
+four-traversal bundle.
 
 The command also derives `baseline-resource-trial.json` by removing one item
 from the first baseline page and leaving the original count, catalog digest
 and page links intact. A verified rejection requires all three exact trial
 responses to be served in order and the pinned reader to report an unverified
-observation with exit code 1. The trial artifact has its own digest and format.
-Use `accepted-bundle.json` with `replay-staging` for subsequent verification.
+observation with exit code 1 and empty standard output. The same reader checks
+the byte-verified baseline and trial again with `--staging-verify --staging-pages 3`
+and a short parent deadline. This closed-transport control must reproduce the
+full baseline observation and the trial rejection with the recorded clocks.
+The trial artifact has its own digest and format. Use `accepted-bundle.json`
+with `replay-staging` for subsequent verification.
 
-Inspect `reduction.json` for both decisions, the retained cases and resource
-counts, the accepted bundle digest, and the trial's distinct digest, observed
-reader exit and known change to the fixture. The trial changes the resources
-covered by the original count and digest. The reader reports a generic
-rejection. `accepted-replay.json` records all four retained observations and
-the matched HTTP responses. The reduction report stays incomplete if any
-required replay or the rejection trial cannot be verified.
+Inspect `reduction.json` for the retained cases and resource counts, both bundle
+and trial digests, the observed reader exit and the closed-transport outcomes.
+`accepted-replay.json` records all four retained observations and the matched
+HTTP responses. When a required replay or trial cannot be verified, the command
+publishes an incomplete report and withholds the accepted bundle.
 
 ```sh
 RV_STAGING_COMPARISON="$PWD/evidence/staging-comparison" \

@@ -385,6 +385,25 @@ func replayStagingTraversal(ctx context.Context, protocol stagingProtocol, clien
 		return stageReaderHTTP(ctx, client, target, runner, claimedPages, matches, recorded, times)
 	}
 	requests := make([]stagingRequestEvidence, 0, len(matches))
+	for i, matching := range matches {
+		body, err := readMicrocksPage(ctx, client, target, matching, recorded[i].body)
+		if err != nil {
+			return stagingObservation{}, nil, err
+		}
+		requests = append(requests, stagingRequestEvidence{matching, SHA256(body)})
+	}
+	// The downloaded bodies match the recorded bytes, so use that sequence
+	// with the verifier that rejects a missing, out-of-order or unused exchange.
+	observed, err := replayClosedStagingTraversal(ctx, runner, claimedPages, matches, recorded, times)
+	if err != nil && claimedPages > 1 {
+		return observed, nil, err
+	}
+	return observed, requests, err
+}
+
+func replayClosedStagingTraversal(ctx context.Context, runner string, claimedPages int,
+	matches []requestMatch, recorded []stagingExchange, times []string,
+) (stagingObservation, error) {
 	var input bytes.Buffer
 	input.WriteByte('{')
 	if claimedPages == 1 {
@@ -393,10 +412,6 @@ func replayStagingTraversal(ctx context.Context, protocol stagingProtocol, clien
 		input.WriteString(`"exchanges":[`)
 	}
 	for i, matching := range matches {
-		body, err := readMicrocksPage(ctx, client, target, matching, recorded[i].body)
-		if err != nil {
-			return stagingObservation{}, nil, err
-		}
 		if claimedPages > 1 {
 			if i != 0 {
 				input.WriteByte(',')
@@ -405,11 +420,10 @@ func replayStagingTraversal(ctx context.Context, protocol stagingProtocol, clien
 		}
 		// Embed the verified body verbatim. Marshaling a json.RawMessage
 		// would compact it before the pinned runner decodes the JSON value.
-		input.Write(body)
+		input.WriteString(recorded[i].body)
 		if claimedPages > 1 {
 			input.WriteByte('}')
 		}
-		requests = append(requests, stagingRequestEvidence{matching, SHA256(body)})
 	}
 	if claimedPages > 1 {
 		input.WriteByte(']')
@@ -419,13 +433,7 @@ func replayStagingTraversal(ctx context.Context, protocol stagingProtocol, clien
 	input.Write(clock)
 	input.WriteByte('}')
 	args := stagingRunnerArgs(claimedPages, stagingVerifyFlag)
-	observed, err := runStagingReader(ctx, runner, input.Bytes(), times, args...)
-	if err != nil && claimedPages > 1 {
-		return observed, nil, err
-	}
-	// The multi-page verifier requires the reader to consume this closed
-	// sequence in order, and rejects any missing or unused exchange.
-	return observed, requests, err
+	return runStagingReader(ctx, runner, input.Bytes(), times, args...)
 }
 
 func stagingRunnerArgs(claimedPages int, args ...string) []string {
