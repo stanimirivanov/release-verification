@@ -68,3 +68,62 @@ The provider artifact retains the per-run live and replay evidence and reduced a
 When the current reader examines a valid v1 bundle, `replay.captureProvenance` records `historical raw capture unavailable`. A runner revision mismatch still produces an incomplete result before building the clients or starting Microcks. Use the archived case and bundle with the original pinned checkout to execute that replay.
 
 A standalone comparison's `summary.md` contains a replay command for its output directory. Run it from the repository root at the recorded runner revision. For an independent Actions rerun, dispatch **Consumer pagination replay** at the producer revision with its run ID, artifact ID and reduced bundle SHA-256. The provider workflow also calls this consumer workflow automatically after uploading the artifact.
+
+## Capture the Perfeng staging single-page control
+
+Use Linux, Python 3.11 or newer, and `mitmdump` 12.3.1 on `PATH`. Build these
+binaries from the staging-capable Perfeng and Argus revisions using each
+checkout's Go version. Use absolute paths for the binaries and the seed.
+[Mitmproxy installation](https://docs.mitmproxy.org/stable/overview/installation/)
+
+```sh
+# In the Perfeng checkout
+CGO_ENABLED=0 go test -c -trimpath -buildvcs=false -o "$PERFENG_TEST" ./internal/httpapi
+export PERFENG_SEED="$PWD/internal/contract/snapshot/examples/performance-catalog/pages.json"
+
+# In the Argus checkout
+CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$ARGUS_PILOT" ./cmd/performance-catalog-pilot
+
+# In the Release Verification checkout
+python3 -B scripts/perf_staging_capture.py --provider "$PERFENG_TEST" \
+  --reader "$ARGUS_PILOT" --seed "$PERFENG_SEED" --out evidence/staging-single
+```
+
+Set `PERFENG_TEST` and `ARGUS_PILOT` to the desired executable paths before
+building, and create the `evidence` parent directory before capturing. The
+recorder starts one disposable Perfeng test process and one loopback reverse
+proxy. Perfeng generates the snapshot when Argus makes the first request. The
+proxy forwards only the scoped read-only principal's initial catalog GET, with
+no query or request body. It passes the staging response to the real Argus
+reader unchanged and projects a copy in memory against the pinned synthetic
+seed. [Pre-persistence sanitization decision](docs/adr/0004-sanitize-staging-captures-before-persistence.md)
+
+Argus verifies the sanitized body with the same assertion and the same two
+clock readings. The output directory appears after both observations pass and
+their results agree. It contains:
+
+- `catalog.har`, the one HAR 1.2 exchange with the canonical origin and only
+  the response content type. The JSON body keeps the scoped synthetic items in
+  order, their integrity digest and the original snapshot window. The
+  short-lived snapshot ID becomes the fixture alias `staging-catalog`.
+- `traversal.json`, the traversal UUID, Perfeng binary SHA-256, Argus reader
+  and assertion binary SHA-256, HAR SHA-256, snapshot window and result.
+  `validationTimes` holds the actual catalog validation time followed by the
+  final freshness check time, both in UTC and at the precision observed by Argus.
+
+A refusal, missing exchange, stale snapshot or disagreement exits nonzero and
+leaves no capture directory. The working directory and its generated proxy
+configuration are removed when the command ends. Raw flow dumps and
+request-level logs are disabled for the recorder.
+
+Run the local qualification with the same binaries. It checks the real
+passing traversal and the sanitized working files and exports for synthetic
+markers. A second seed adds an unapproved display name that Perfeng includes in
+the catalog digest. The live reader passes and the same assertion rejects the
+sanitized copy, leaving no capture.
+
+```sh
+RV_STAGING_PROVIDER="$PERFENG_TEST" RV_STAGING_READER="$ARGUS_PILOT" \
+  RV_STAGING_SEED="$PERFENG_SEED" \
+  python3 -B -m unittest discover -s scripts -p 'test_perf_staging_capture.py' -v
+```
