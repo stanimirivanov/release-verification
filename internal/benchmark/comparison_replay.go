@@ -47,20 +47,9 @@ func runReplay(in io.Reader, out io.Writer) error {
 }
 
 func buildComparisonReplay(input comparisonReplayInput) (comparisonReplay, error) {
-	var compact bytes.Buffer
-	if err := json.Compact(&compact, input.Freeze); err != nil {
+	frozen, err := readComparisonFreeze(input.Freeze, input.FreezeSHA256)
+	if err != nil {
 		return comparisonReplay{}, err
-	}
-	digest := fmt.Sprintf("%x", sha256.Sum256(compact.Bytes()))
-	if digest != input.FreezeSHA256 {
-		return comparisonReplay{}, errors.New("benchmark freeze does not match pinned SHA-256")
-	}
-	var frozen frozenComparison
-	if err := decode(&compact, &frozen); err != nil {
-		return comparisonReplay{}, err
-	}
-	if frozen.Version != 1 || !frozen.SchedulerProducer.valid() || !sha256Text(frozen.SchedulerSHA256) {
-		return comparisonReplay{}, errors.New("expected a versioned benchmark freeze with pinned Argus scheduler provenance")
 	}
 	id := episodeID(input.Archive)
 	index := slices.IndexFunc(frozen.Schedules, func(e episodePlan) bool { return e.Episode == id && e.Split == "holdout" })
@@ -83,31 +72,73 @@ func buildComparisonReplay(input comparisonReplayInput) (comparisonReplay, error
 	if cohort < 0 || len(plan.Arms) != len(armNames) {
 		return comparisonReplay{}, errors.New("missing frozen caps or arm plans")
 	}
+	if err := verifyFrozenEpisode(plan, frozen.Cohorts[cohort], p); err != nil {
+		return comparisonReplay{}, err
+	}
 	paid, err := prepareCosts(p, input.Archive, input.Costs)
 	if err != nil {
 		return comparisonReplay{}, err
 	}
-	result := comparisonReplay{Version: 1, FreezeSHA256: digest, ArchiveSHA256: reviewed.ArchiveSHA256,
-		Episode: id, Group: plan.Group, Cohort: plan.Cohort,
-		FullControl: controlCost{observedCosts: paid.observedCosts, CostMS: paid.totalMS}, Arms: []armReplay{}}
+	return replayFrozenEpisode(input.FreezeSHA256, plan, frozen.Cohorts[cohort], p, paid)
+}
+
+func readComparisonFreeze(raw json.RawMessage, expectedSHA256 string) (frozenComparison, error) {
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, raw); err != nil {
+		return frozenComparison{}, err
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(compact.Bytes()))
+	if digest != expectedSHA256 {
+		return frozenComparison{}, errors.New("benchmark freeze does not match pinned SHA-256")
+	}
+	var frozen frozenComparison
+	if err := decode(&compact, &frozen); err != nil {
+		return frozenComparison{}, err
+	}
+	if frozen.Version != 1 || !frozen.SchedulerProducer.valid() || !sha256Text(frozen.SchedulerSHA256) {
+		return frozenComparison{}, errors.New("expected a versioned benchmark freeze with pinned Argus scheduler provenance")
+	}
+	return frozen, nil
+}
+
+// Verify all frozen schedules, including required coverage, before joining paid observations.
+func verifyFrozenEpisode(plan episodePlan, cohort cohortPlan, p preparedEpisode) error {
+	if len(plan.Arms) != len(armNames) {
+		return errors.New("missing frozen arm plans")
+	}
 	for i, choice := range plan.Arms {
 		if choice.Arm != armNames[i] {
-			return comparisonReplay{}, errors.New("unexpected arm in the frozen schedule")
+			return errors.New("unexpected arm in the frozen schedule")
 		}
-		arm := armReplay{Arm: choice.Arm, Fallback: choice.Fallback, Caps: map[string]replayResult{}}
 		for _, share := range capShares {
-			capMS, haveCap := frozen.Cohorts[cohort].Caps[share]
+			capMS, haveCap := cohort.Caps[share]
 			schedule, haveSchedule := choice.Schedules[share]
 			if !haveCap || !haveSchedule || capMS < 0 {
-				return comparisonReplay{}, errors.New("missing frozen cap or schedule")
+				return errors.New("missing frozen cap or schedule")
 			}
 			req := makeScheduleRequest(p, choice.Order, capMS, schedule.FallbackReason == "abstention")
 			if err := verifySchedule(req, schedule, p.checks); err != nil {
-				return comparisonReplay{}, err
+				return err
 			}
-			run, err := replayCosts(p, paid, choice.Arm, capMS, schedule)
+		}
+	}
+	return nil
+}
+
+func replayFrozenEpisode(digest string, plan episodePlan, cohort cohortPlan, p preparedEpisode, paid paidControl) (comparisonReplay, error) {
+	result := comparisonReplay{Version: 1, FreezeSHA256: digest, ArchiveSHA256: plan.ArchiveSHA256,
+		Episode: plan.Episode, Group: plan.Group, Cohort: plan.Cohort,
+		FullControl: controlCost{observedCosts: paid.observedCosts, CostMS: paid.totalMS}, Arms: []armReplay{}}
+	for _, choice := range plan.Arms {
+		arm := armReplay{Arm: choice.Arm, Fallback: choice.Fallback, Caps: map[string]replayResult{}}
+		for _, share := range capShares {
+			schedule := choice.Schedules[share]
+			run, err := replayCosts(p, paid, choice.Arm, cohort.Caps[share], schedule)
 			if err != nil {
 				return comparisonReplay{}, err
+			}
+			if schedule.FallbackReason == "optimizer-limit" {
+				run.SchedulerFallback = "full-control:optimizer-limit"
 			}
 			arm.Caps[share] = run
 		}

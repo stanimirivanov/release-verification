@@ -32,6 +32,7 @@ type check struct {
 	Prerequisites []string      `json:"prerequisites"`
 	Seed          string        `json:"seed"`
 	Environment   string        `json:"environment"`
+	Criticality   string        `json:"criticality,omitempty"`
 	Scenario      live.Scenario `json:"scenario"`
 }
 
@@ -79,7 +80,7 @@ type archive struct {
 
 func Run(args []string, in io.Reader, out io.Writer) error {
 	if len(args) != 1 {
-		return errors.New("usage: rv benchmark archive|split|census|freeze|replay")
+		return errors.New("usage: rv benchmark archive|split|census|freeze|replay|scorecard")
 	}
 	switch args[0] {
 	case "archive":
@@ -108,6 +109,8 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 		return runFreeze(in, out)
 	case "replay":
 		return runReplay(in, out)
+	case "scorecard":
+		return runScorecard(in, out)
 	case "census":
 		var source struct {
 			Episodes []archive     `json:"episodes"`
@@ -122,7 +125,7 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(result)
 	default:
-		return errors.New("usage: rv benchmark archive|split|census|freeze|replay")
+		return errors.New("usage: rv benchmark archive|split|census|freeze|replay|scorecard")
 	}
 }
 
@@ -230,6 +233,11 @@ func reconcile(pop registration.Population, checks []check) (map[string]check, e
 		}
 		if row.Required == nil || strings.TrimSpace(row.Environment) == "" || strings.TrimSpace(row.Seed) == "" || row.Scenario.Config == nil || len(row.Scenario.Start) == 0 {
 			return nil, fmt.Errorf("check %q requires a required flag, input seed, environment and scenario", id)
+		}
+		switch row.Criticality {
+		case "", "unknown", "critical", "non-critical":
+		default:
+			return nil, fmt.Errorf("invalid owner criticality for %q", id)
 		}
 		eligible[id] = row
 	}
