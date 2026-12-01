@@ -28,15 +28,16 @@ type reviewedPair struct {
 }
 
 type scorecard struct {
-	Version          int                     `json:"version"`
-	FreezeSHA256     string                  `json:"freezeSHA256"`
-	SplitSHA256      string                  `json:"splitSHA256"`
-	Comparator       string                  `json:"comparator"`
-	IndependentPairs []reviewedPair          `json:"independentPairs"`
-	Excluded         []group                 `json:"excludedGroups"`
-	Episodes         []scoredEpisode         `json:"episodes"`
-	Caps             map[string]scorecardCap `json:"caps"`
-	Decision         scorecardDecision       `json:"decision"`
+	Version                     int                     `json:"version"`
+	FreezeSHA256                string                  `json:"freezeSHA256"`
+	SplitSHA256                 string                  `json:"splitSHA256"`
+	Comparator                  string                  `json:"comparator"`
+	IndependentPairs            []reviewedPair          `json:"independentPairs"`
+	Excluded                    []group                 `json:"excludedGroups"`
+	Episodes                    []scoredEpisode         `json:"episodes"`
+	UnassessableChangeConsumers []changeConsumer        `json:"unassessableChangeConsumers"`
+	Caps                        map[string]scorecardCap `json:"caps"`
+	Decision                    scorecardDecision       `json:"decision"`
 }
 
 type scoredEpisode struct {
@@ -146,12 +147,14 @@ func buildScorecard(input scorecardInput) (scorecard, error) {
 	if err != nil {
 		return scorecard{}, err
 	}
+	complete, unassessable := reconcileHoldout(result.Episodes)
+	result.UnassessableChangeConsumers = unassessable
 	for _, share := range capShares {
 		cap, ok := cohort.Caps[share]
 		if !ok || cap < 0 {
 			return scorecard{}, errors.New("missing or invalid frozen cap")
 		}
-		view, err := scoreAtCap(result.Episodes, share, cap, cohort.Comparator, slices.Sorted(maps.Keys(pairs)))
+		view, err := scoreAtCap(complete, share, cap, cohort.Comparator, slices.Sorted(maps.Keys(pairs)))
 		if err != nil {
 			return scorecard{}, err
 		}
@@ -159,6 +162,29 @@ func buildScorecard(input scorecardInput) (scorecard, error) {
 	}
 	result.Decision = decideScorecard(result, frozen.Decision)
 	return result, nil
+}
+
+func reconcileHoldout(rows []scoredEpisode) ([]scoredEpisode, []changeConsumer) {
+	incompleteGroups := map[string]bool{}
+	for _, row := range rows {
+		if row.Replay == nil {
+			incompleteGroups[row.Group] = true
+		}
+	}
+	var complete []scoredEpisode
+	unassessable := map[changeConsumer]bool{}
+	for _, row := range rows {
+		if !incompleteGroups[row.Group] {
+			complete = append(complete, row)
+			continue
+		}
+		for _, label := range row.Labels {
+			if confirmed(label) {
+				unassessable[changeConsumer{row.change, label.Expectation.Consumer, label.Pair}] = true
+			}
+		}
+	}
+	return complete, sortedChangeConsumers(unassessable)
 }
 
 type scoredPlan struct {
@@ -241,36 +267,43 @@ func scorecardEpisode(freezeSHA string, plan scoredPlan, cohort cohortPlan, e sp
 	} else {
 		row.EvidenceGaps = append(row.EvidenceGaps, "paid holdout cost evidence missing")
 	}
-	if !haveArchive {
-		row.EvidenceGaps = append(row.EvidenceGaps, "holdout archive missing")
-		return row, nil
-	}
-	reviewed, err := reviewArchive(archive)
-	if err != nil {
-		return row, err
-	}
-	if reviewed.ArchiveSHA256 != e.ArchiveSHA256 || reviewed.EnrollmentSHA256 != e.EnrollmentSHA256 ||
-		reviewed.Cohort != e.Cohort || !reviewed.FeatureCutoff.Equal(e.FeatureCutoff) ||
-		reviewed.CompletedAt == nil || !reviewed.CompletedAt.Equal(*e.CompletedAt) || len(reviewed.Exclusions) != 0 ||
-		!slices.Equal(reviewed.Pairs, e.Pairs) {
-		return row, errors.New("control evidence does not match the pinned holdout archive")
-	}
-	for _, check := range archive.Checks {
-		reg := p.assertions[check.Identity]
-		class := check.Criticality
-		if class == "" {
-			class = "unknown"
-		}
-		row.Labels = append(row.Labels, scorecardLabel{Registration: check.Identity,
-			Expectation: expectation{row.change, reg.consumer, reg.revision, reg.assertion},
-			Pair:        strings.ToLower(p.Enrollment.Snapshot.Provider) + " → " + reg.consumer, Criticality: class, Finding: check.Finding, AttemptCosts: check.RunnerCosts})
-	}
-	if haveCosts {
-		run, err := replayFrozenEpisode(freezeSHA, plan.episodePlan, cohort, p, archive, costs)
+	if haveArchive {
+		reviewed, err := reviewArchive(archive)
 		if err != nil {
 			return row, err
 		}
-		row.Replay = &run
+		if reviewed.ArchiveSHA256 != e.ArchiveSHA256 || reviewed.EnrollmentSHA256 != e.EnrollmentSHA256 ||
+			reviewed.Cohort != e.Cohort || !reviewed.FeatureCutoff.Equal(e.FeatureCutoff) ||
+			reviewed.CompletedAt == nil || !reviewed.CompletedAt.Equal(*e.CompletedAt) || len(reviewed.Exclusions) != 0 ||
+			!slices.Equal(reviewed.Pairs, e.Pairs) {
+			return row, errors.New("control evidence does not match the pinned holdout archive")
+		}
+		for _, check := range archive.Checks {
+			reg := p.assertions[check.Identity]
+			class := check.Criticality
+			if class == "" {
+				class = "unknown"
+			}
+			row.Labels = append(row.Labels, scorecardLabel{Registration: check.Identity,
+				Expectation: expectation{row.change, reg.consumer, reg.revision, reg.assertion},
+				Pair:        strings.ToLower(p.Enrollment.Snapshot.Provider) + " → " + reg.consumer, Criticality: class, Finding: check.Finding, AttemptCosts: check.RunnerCosts})
+		}
+	} else {
+		row.EvidenceGaps = append(row.EvidenceGaps, "holdout archive missing")
+	}
+	if haveCosts {
+		paid, gaps, err := inspectPaidCosts(p, archive, costs)
+		if err != nil {
+			return row, err
+		}
+		row.EvidenceGaps = append(row.EvidenceGaps, gaps...)
+		if len(row.EvidenceGaps) == 0 {
+			run, err := replayFrozenEpisode(freezeSHA, plan.episodePlan, cohort, p, paid)
+			if err != nil {
+				return row, err
+			}
+			row.Replay = &run
+		}
 	}
 	return row, nil
 }

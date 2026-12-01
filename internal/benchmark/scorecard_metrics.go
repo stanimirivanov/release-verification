@@ -65,31 +65,21 @@ type viewEvidence struct {
 
 func scoreAtCap(rows []scoredEpisode, share string, capMS int64, comparator string, pairs []string) (scorecardCap, error) {
 	result := scorecardCap{CapMS: capMS, ByPair: map[string]pairViews{}}
-	incompleteGroups := map[string]bool{}
+	var headroom []scoredEpisode
 	for _, row := range rows {
-		if row.Replay == nil {
-			incompleteGroups[row.Group] = true
-		}
-	}
-	var all, headroom []scoredEpisode
-	for _, row := range rows {
-		if incompleteGroups[row.Group] {
-			continue
-		}
-		all = append(all, row)
 		if row.optional && row.requiredEstimateMS < capMS {
 			headroom = append(headroom, row)
 		}
 	}
 	var err error
-	if result.All, err = scoreForView(all, share, comparator, ""); err != nil {
+	if result.All, err = scoreForView(rows, share, comparator, ""); err != nil {
 		return scorecardCap{}, err
 	}
 	if result.OptionalHeadroom, err = scoreForView(headroom, share, comparator, ""); err != nil {
 		return scorecardCap{}, err
 	}
 	for _, pair := range pairs {
-		a, err := scoreForView(all, share, comparator, pair)
+		a, err := scoreForView(rows, share, comparator, pair)
 		if err != nil {
 			return scorecardCap{}, err
 		}

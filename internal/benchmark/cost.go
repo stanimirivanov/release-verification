@@ -3,6 +3,7 @@ package benchmark
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"math/big"
 	"slices"
@@ -12,11 +13,11 @@ import (
 )
 
 type observedCosts struct {
-	Episode     string           `json:"episode"`
-	Source      string           `json:"source"`
-	WorkerClass string           `json:"workerClass"`
-	Setup       map[string]int64 `json:"setupMilliseconds"`
-	Selectors   map[string]int64 `json:"selectorMilliseconds"`
+	Episode     string            `json:"episode"`
+	Source      string            `json:"source"`
+	WorkerClass string            `json:"workerClass"`
+	Setup       map[string]*int64 `json:"setupMilliseconds"`
+	Selectors   map[string]*int64 `json:"selectorMilliseconds"`
 }
 
 type paidControl struct {
@@ -47,37 +48,68 @@ type replayResult struct {
 }
 
 func prepareCosts(p preparedEpisode, a archive, cost observedCosts) (paidControl, error) {
-	if p.Episode != cost.Episode || p.WorkerClass != cost.WorkerClass || strings.TrimSpace(cost.Source) == "" || len(cost.Setup) != len(p.Estimate.Setup) {
-		return paidControl{}, errors.New("paid cost evidence must match the episode, shared worker class and environments")
+	paid, gaps, err := inspectPaidCosts(p, a, cost)
+	if err != nil {
+		return paidControl{}, err
 	}
-	if len(cost.Selectors) != len(armNames)+1 {
-		return paidControl{}, errors.New("expected observed selector overhead for each arm and full control")
+	if len(gaps) != 0 {
+		return paidControl{}, errors.New(strings.Join(gaps, "; "))
 	}
-	for _, arm := range append(slices.Clone(armNames), controlArm) {
-		if duration, ok := cost.Selectors[arm]; !ok || duration < 0 {
-			return paidControl{}, fmt.Errorf("missing or invalid observed selector cost for %q", arm)
-		}
+	return paid, nil
+}
+
+func inspectPaidCosts(p preparedEpisode, a archive, cost observedCosts) (paidControl, []string, error) {
+	if p.Episode != cost.Episode || p.WorkerClass != cost.WorkerClass || strings.TrimSpace(cost.Source) == "" {
+		return paidControl{}, nil, errors.New("paid cost evidence must match the episode and shared worker class and name its evidence source")
 	}
-	result := paidControl{observedCosts: cost, totalMS: cost.Selectors[controlArm], checks: map[string]int64{}, findings: map[string]string{}}
-	for env := range p.Estimate.Setup {
-		duration, ok := cost.Setup[env]
-		if !ok || duration < 0 || !addCost(&result.totalMS, duration) {
-			return paidControl{}, fmt.Errorf("missing or invalid paid setup cost for %q", env)
+	setupGaps, err := paidCostGaps("setup", slices.Sorted(maps.Keys(p.Estimate.Setup)), cost.Setup)
+	if err != nil {
+		return paidControl{}, nil, err
+	}
+	selectorGaps, err := paidCostGaps("selector", append(slices.Clone(armNames), controlArm), cost.Selectors)
+	if err != nil {
+		return paidControl{}, nil, err
+	}
+	result := paidControl{observedCosts: cost, checks: map[string]int64{}, findings: map[string]string{}}
+	if duration := cost.Selectors[controlArm]; duration != nil {
+		result.totalMS = *duration
+	}
+	for _, env := range slices.Sorted(maps.Keys(cost.Setup)) {
+		if duration := cost.Setup[env]; duration != nil && !addCost(&result.totalMS, *duration) {
+			return paidControl{}, nil, fmt.Errorf("paid setup cost exceeds supported range for %q", env)
 		}
 	}
 	for _, row := range a.Checks {
 		var duration int64
 		for _, attempt := range row.RunnerCosts {
 			if !addCost(&duration, *attempt.PaidMilliseconds) {
-				return paidControl{}, fmt.Errorf("paid paired cost exceeds supported range for %q", row.Identity)
+				return paidControl{}, nil, fmt.Errorf("paid paired cost exceeds supported range for %q", row.Identity)
 			}
 		}
 		if !addCost(&result.totalMS, duration) {
-			return paidControl{}, errors.New("full paired-control cost exceeds supported range")
+			return paidControl{}, nil, errors.New("full paired-control cost exceeds supported range")
 		}
 		result.checks[row.Identity], result.findings[row.Identity] = duration, row.Finding
 	}
-	return result, nil
+	return result, append(setupGaps, selectorGaps...), nil
+}
+
+func paidCostGaps(kind string, expected []string, observed map[string]*int64) ([]string, error) {
+	for _, key := range slices.Sorted(maps.Keys(observed)) {
+		if !slices.Contains(expected, key) {
+			return nil, fmt.Errorf("unexpected paid %s cost for %q", kind, key)
+		}
+		if duration := observed[key]; duration != nil && *duration < 0 {
+			return nil, fmt.Errorf("negative paid %s cost for %q", kind, key)
+		}
+	}
+	var gaps []string
+	for _, key := range expected {
+		if observed[key] == nil {
+			gaps = append(gaps, fmt.Sprintf("paid %s cost missing for %q", kind, key))
+		}
+	}
+	return gaps, nil
 }
 
 func addCost(total *int64, value int64) bool {
@@ -89,14 +121,14 @@ func addCost(total *int64, value int64) bool {
 }
 
 func replayCosts(p preparedEpisode, cost paidControl, arm string, capMS int64, schedule orderedSchedule) (replayResult, error) {
-	result := replayResult{Completed: []completedCheck{}, SelectorMS: cost.Selectors[arm], CostMS: cost.Selectors[arm]}
+	result := replayResult{Completed: []completedCheck{}, SelectorMS: *cost.Selectors[arm], CostMS: *cost.Selectors[arm]}
 	mandatory := requiredClosure(p.checks)
 	used := map[string]bool{}
 	for _, step := range schedule.Selected {
 		row := p.checks[step.ID]
 		setupMS, pairedMS := int64(0), cost.checks[step.ID]
 		if !used[row.Environment] {
-			setupMS = cost.Setup[row.Environment]
+			setupMS = *cost.Setup[row.Environment]
 			used[row.Environment] = true
 		}
 		if !addCost(&result.CostMS, setupMS) {

@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -305,6 +306,97 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 		if misses := score.Caps["25"].All.Arms["argus"].MissedChangeConsumers; len(misses) != 1 {
 			t.Fatalf("sensitivity cutoff must show the missed change and consumer: %s", misses)
 		}
+		t.Run("paid costs", func(t *testing.T) {
+			for _, test := range []struct {
+				name, field, key string
+				value            any
+				omit             bool
+				gap, reject      string
+				wantPaidMS       int64
+			}{
+				{name: "missing selector", field: "selectorMilliseconds", key: "argus", omit: true, gap: `paid selector cost missing for "argus"`},
+				{name: "null selector", field: "selectorMilliseconds", key: "argus", gap: `paid selector cost missing for "argus"`},
+				{name: "missing setup", field: "setupMilliseconds", key: "fixture", omit: true, gap: `paid setup cost missing for "fixture"`},
+				{name: "null setup", field: "setupMilliseconds", key: "fixture", gap: `paid setup cost missing for "fixture"`},
+				{name: "zero selector", field: "selectorMilliseconds", key: "argus", value: 0, wantPaidMS: 675},
+				{name: "zero setup", field: "setupMilliseconds", key: "fixture", value: 0, wantPaidMS: 630},
+				{name: "negative selector", field: "selectorMilliseconds", key: "argus", value: -1, reject: "selector"},
+				{name: "extra setup", field: "setupMilliseconds", key: "other", value: 1, reject: "setup"},
+				{name: "malformed setup", field: "setupMilliseconds", key: "fixture", value: "unknown", reject: "cannot unmarshal"},
+				{name: "wrong worker", field: "workerClass", value: "other", reject: "worker class"},
+				{name: "missing source", field: "source", value: " ", reject: "evidence source"},
+				{name: "wrong episode", field: "episode", value: "other", reject: "unexpected or duplicate holdout cost evidence"},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					report := maps.Clone(costs)
+					if test.key == "" {
+						report[test.field] = test.value
+					} else {
+						amounts := map[string]any{}
+						for name, cost := range costs[test.field].(map[string]int64) {
+							amounts[name] = cost
+						}
+						if test.omit {
+							delete(amounts, test.key)
+						} else {
+							amounts[test.key] = test.value
+						}
+						report[test.field] = amounts
+					}
+					input := maps.Clone(scoreInput)
+					input["costs"] = []map[string]any{report}
+					if test.field == "workerClass" {
+						delete(input, "archives")
+					}
+					var scored struct {
+						Episodes []struct {
+							PaidCostsSHA256 string
+							EvidenceGaps    []string
+							Replay          *struct{}
+						}
+						Caps map[string]struct {
+							All struct {
+								PRGroups int
+								Arms     map[string]struct{ PaidMilliseconds int64 }
+							}
+						}
+					}
+					err := runBenchmark(t, "scorecard", input, &scored)
+					if test.reject != "" {
+						if err == nil || !strings.Contains(err.Error(), test.reject) {
+							t.Fatalf("want rejection containing %q, got %v", test.reject, err)
+						}
+						return
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					if len(scored.Episodes) != 1 || scored.Episodes[0].PaidCostsSHA256 == "" {
+						t.Fatalf("paid report identity was lost: %+v", scored.Episodes)
+					}
+					episode := scored.Episodes[0]
+					primary := scored.Caps["50"].All
+					groups := primary.PRGroups
+					if test.gap != "" {
+						if groups != 0 || episode.Replay != nil || !slices.Equal(episode.EvidenceGaps, []string{test.gap}) {
+							t.Fatalf("incomplete paid evidence should produce %q and exclude the group, got %+v and %d groups", test.gap, episode, groups)
+						}
+						replayInput := maps.Clone(request)
+						replayInput["costs"] = report
+						if err := runBenchmark(t, "replay", replayInput, new(json.RawMessage)); err == nil || !strings.Contains(err.Error(), test.gap) {
+							t.Fatalf("single-episode replay should reject %q, got %v", test.gap, err)
+						}
+						return
+					}
+					if groups != 1 || episode.Replay == nil || len(episode.EvidenceGaps) != 0 {
+						t.Fatalf("measured zero should preserve the scored group, got %+v and %d groups", episode, groups)
+					}
+					if duration := primary.Arms["argus"].PaidMilliseconds; duration != test.wantPaidMS {
+						t.Fatalf("measured zero should charge %d ms in the Argus arm, got %d ms", test.wantPaidMS, duration)
+					}
+				})
+			}
+		})
 		scoreInput["split"] = changedSplit
 		if err := runBenchmark(t, "scorecard", scoreInput, new(json.RawMessage)); err == nil || !strings.Contains(err.Error(), "pinned split") {
 			t.Fatalf("scorecard accepted a different split: %v", err)

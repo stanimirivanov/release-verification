@@ -17,8 +17,10 @@ import (
 
 func TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved(t *testing.T) {
 	input, costs := scorecardCorpus(t)
+	type changeConsumer struct{ Change, Consumer, Pair string }
 	var score struct {
-		Decision struct {
+		UnassessableChangeConsumers []changeConsumer
+		Decision                    struct {
 			Recommendation              string
 			Reasons                     []string
 			CompleteHoldoutGroups       int
@@ -28,8 +30,9 @@ func TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved(t *te
 		}
 		Caps map[string]struct {
 			All struct {
-				Episodes, PRGroups int
-				Arms               map[string]struct {
+				Episodes, PRGroups      int
+				AffectedChangeConsumers []changeConsumer
+				Arms                    map[string]struct {
 					ConfirmedExpectations int
 				}
 				ArgusGainOverComparator struct {
@@ -73,6 +76,35 @@ func TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved(t *te
 		!slices.Equal(score.Decision.Reasons, []string{"Argus missed an affected change–consumer pair surfaced by the comparator"}) ||
 		len(lost) != 1 || lost[0].Consumer != "team/second" || !strings.Contains(lost[0].Change, "#250/") {
 		t.Fatalf("aggregate gain concealed the comparator's affected consumer: %+v", score)
+	}
+
+	// Lose the archive for one episode in the duplicated PR group and the
+	// paid report for a separate PR. The first pair is known from the
+	// complete sibling and the second from the costless episode's control.
+	input["archives"] = input["archives"].([]json.RawMessage)[1:]
+	input["costs"] = costs[:len(costs)-1]
+	if err := runBenchmark(t, "scorecard", input, &score); err != nil {
+		t.Fatal(err)
+	}
+	want := []changeConsumer{
+		{fmt.Sprintf("source/provider#201/%064x", 201), "team/first", "source/provider → team/first"},
+		{fmt.Sprintf("source/provider#250/%064x", 250), "team/second", "source/provider → team/second"},
+	}
+	if !slices.Equal(score.UnassessableChangeConsumers, want) ||
+		score.Decision.Recommendation != "retain deterministic selection" ||
+		!slices.Contains(score.Decision.Reasons, "missing held-out evidence") ||
+		len(score.Decision.ComparatorDetectedPairsLost) != 0 {
+		t.Fatalf("want unassessable pairs %v, got %v and decision %+v", want, score.UnassessableChangeConsumers, score.Decision)
+	}
+	for share, cap := range score.Caps {
+		if cap.All.PRGroups != 48 || cap.All.Episodes != 48 || len(cap.All.AffectedChangeConsumers) != 48 {
+			t.Fatalf("cap %s included episodes from PR groups with evidence gaps: %+v", share, cap.All)
+		}
+		for _, pair := range want {
+			if slices.Contains(cap.All.AffectedChangeConsumers, pair) {
+				t.Fatalf("cap %s included unassessable pair %+v among its affected pairs", share, pair)
+			}
+		}
 	}
 }
 

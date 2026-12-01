@@ -75,7 +75,11 @@ func buildComparisonReplay(input comparisonReplayInput) (comparisonReplay, error
 	if err := verifyFrozenEpisode(plan, frozen.Cohorts[cohort], p); err != nil {
 		return comparisonReplay{}, err
 	}
-	return replayFrozenEpisode(input.FreezeSHA256, plan, frozen.Cohorts[cohort], p, input.Archive, input.Costs)
+	paid, err := prepareCosts(p, input.Archive, input.Costs)
+	if err != nil {
+		return comparisonReplay{}, err
+	}
+	return replayFrozenEpisode(input.FreezeSHA256, plan, frozen.Cohorts[cohort], p, paid)
 }
 
 func readComparisonFreeze(raw json.RawMessage, expectedSHA256 string) (frozenComparison, error) {
@@ -121,11 +125,7 @@ func verifyFrozenEpisode(plan episodePlan, cohort cohortPlan, p preparedEpisode)
 	return nil
 }
 
-func replayFrozenEpisode(digest string, plan episodePlan, cohort cohortPlan, p preparedEpisode, archive archive, costs observedCosts) (comparisonReplay, error) {
-	paid, err := prepareCosts(p, archive, costs)
-	if err != nil {
-		return comparisonReplay{}, err
-	}
+func replayFrozenEpisode(digest string, plan episodePlan, cohort cohortPlan, p preparedEpisode, paid paidControl) (comparisonReplay, error) {
 	result := comparisonReplay{Version: 1, FreezeSHA256: digest, ArchiveSHA256: plan.ArchiveSHA256,
 		Episode: plan.Episode, Group: plan.Group, Cohort: plan.Cohort,
 		FullControl: controlCost{observedCosts: paid.observedCosts, CostMS: paid.totalMS}, Arms: []armReplay{}}

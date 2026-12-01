@@ -85,10 +85,14 @@ jq -n --arg hash "$freeze_sha" --slurpfile freeze freeze.json \
 With multiple held-out episodes, give `--slurpfile` a stream of JSON documents
 for each evidence type. The command verifies the freeze, split, enrollment and
 archive pins and checks that every retained schedule covers the required checks
-and prerequisites. A missing archive or cost report leaves its PR group out of
-scoring and blocks advancement. The report lists each evidence gap and the
-excluded split groups. It retains outcome labels, per-attempt payments, paid
-setup and selector costs, and the replayed completion times alongside the
+and prerequisites. A missing archive, missing cost report, or omitted or null
+setup or selector amount leaves the whole PR group out of scoring and blocks
+advancement. An explicit zero is a measured cost. The report lists each episode's
+evidence gaps and the excluded split groups. The `unassessableChangeConsumers`
+list records affected pairs confirmed by verified controls in incomplete holdout
+groups, including controls from complete sibling episodes. Every scored view uses
+complete PR groups. The report retains outcome labels, per-attempt payments,
+paid setup and selector costs, and replayed completion times alongside the
 artifact digests. Keep the original artifacts to review the inputs and frozen
 schedules.
 
