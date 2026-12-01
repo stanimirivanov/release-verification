@@ -73,6 +73,7 @@ type stagingComparisonReport struct {
 	Stage       string                        `json:"stage"`
 	BundleSHA   string                        `json:"bundleSHA256"`
 	LiveFinding string                        `json:"liveFinding,omitempty"`
+	Approval    *stagingApprovalEvidence      `json:"approval,omitempty"`
 	Cases       map[string]*stagingCaseReport `json:"cases,omitempty"`
 }
 
@@ -145,6 +146,12 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 		return err
 	}
 
+	return runPreparedStagingComparison(ctx, runner, out, started, prepared, report, simulate)
+}
+
+func runPreparedStagingComparison(ctx context.Context, runner, out string, started time.Time,
+	prepared []preparedStagingCase, report *stagingComparisonReport, simulate stagingSimulation,
+) error {
 	initStagingComparisonReport(report, started, prepared)
 	if err := filestate.Write(out, report); err != nil {
 		return err
@@ -155,7 +162,7 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 	}
 	defer os.RemoveAll(scratch)
 	executable := filepath.Join(scratch, "runner")
-	if err := pinExecutable(runner, executable, bundle.Cases["baseline"].Traversal.ReaderRevision); err != nil {
+	if err := pinExecutable(runner, executable, prepared[0].Traversal.ReaderRevision); err != nil {
 		return err
 	}
 
@@ -166,6 +173,10 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 	protocol, err := detectStagingProtocol(ctx, executable, true)
 	if err != nil {
 		return err
+	}
+
+	if report.Approval != nil && protocol != stagingHTTP {
+		return errors.New("approved staging replay requires a pinned runner with multi-page HTTP replay")
 	}
 
 	return replayPreparedStagingComparison(ctx, executable, protocol, out, prepared, report, simulate)
@@ -192,7 +203,7 @@ func replayPreparedStagingComparison(ctx context.Context, executable string, pro
 	for _, c := range prepared {
 		caseReport := report.Cases[c.spec.name]
 		caseReport.ReplayProtocol = protocol
-		if err := runStagingCase(ctx, c, executable, caseReport, simulate); err != nil {
+		if err := runStagingCase(ctx, c, executable, caseReport, simulate, report.Approval != nil); err != nil {
 			result = errors.Join(result, fmt.Errorf("%s: %w", c.spec.name, err))
 		}
 		if err := filestate.Write(out, report); err != nil {
@@ -207,13 +218,17 @@ func replayPreparedStagingComparison(ctx context.Context, executable string, pro
 }
 
 func runStagingCase(ctx context.Context, c preparedStagingCase, runner string,
-	report *stagingCaseReport, simulate stagingSimulation,
+	report *stagingCaseReport, simulate stagingSimulation, approved bool,
 ) error {
 	return replayStagingCase(ctx, c, runner, report, simulate, func(observed stagingObservation, err error) error {
 		if err != nil {
 			return err
 		}
-		return agreeStagingObservation(&report.stagingReport, observed)
+		err = agreeStagingObservation(&report.stagingReport, observed)
+		if approved && err != nil {
+			report.Observation = nil
+		}
+		return err
 	})
 }
 

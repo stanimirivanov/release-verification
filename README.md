@@ -334,3 +334,74 @@ RV_STAGING_COMPARISON="$PWD/evidence/staging-comparison" \
   RV_STAGING_READER="$ARGUS_PILOT" \
   go test -count=1 -v ./cmd/rv -run '^TestReduceStaging'
 ```
+
+## Review and approve a staging bundle
+
+Generate the review from a completed reduction and its retained comparison
+replay. Set `REDUCTION_DIR` to that evidence directory and `BUNDLE_SHA256` to
+the recorded SHA-256 of `accepted-bundle.json`.
+
+```sh
+go run ./cmd/rv review-staging --bundle "$REDUCTION_DIR/accepted-bundle.json" \
+  --sha256 "$BUNDLE_SHA256" --reduction "$REDUCTION_DIR/reduction.json" \
+  --replay "$REDUCTION_DIR/accepted-replay.json" --out evidence/staging-review.json
+jq . evidence/staging-review.json
+```
+
+The review shows the baseline and candidate side by side, including their
+cursor chains, snapshot claims, sanitized capture digests and pinned build
+identities. It includes the passing controls, the candidate rejection without
+a partial catalog, the retained profile and approved baseline links, each
+unknown-cursor rejection and both reduction trials. It contains summaries and
+digests of the sanitized inputs. Inspect the proposed bundle SHA-256 and the
+scope before signing the exact review file.
+
+- The Perfeng owner confirms the synthetic staging scope and both Perfeng
+  build identities.
+- The Argus assertion owner approves the exact proposed bundle digest for
+  shared replay with the listed reader and assertion revisions.
+
+Each owner signs the same review bytes using their own OpenSSH Ed25519 key.
+Run the following command separately as each owner with their key, then keep
+the two detached signatures as `perfeng.sig` and `argus.sig`.
+
+```sh
+ssh-keygen -Y sign -f "$OWNER_KEY" -n release-verification-staging-review \
+  evidence/staging-review.json
+```
+
+CI obtains the trusted signer keys independently of the approved artifacts.
+The `--signers` file contains two different public keys, one plain
+allowed-signers entry for `perfeng` and one for `argus-assertion-owner`.
+Keep the review file byte-for-byte identical, including its final newline.
+The replay report records both principals, key fingerprints, signature
+digests and the review digest.
+
+For a proposed revision, supply the original approved bundle, review and
+signatures alongside the new reduction inputs:
+
+```sh
+go run ./cmd/rv review-staging --bundle "$REDUCTION_DIR/accepted-bundle.json" \
+  --sha256 "$BUNDLE_SHA256" --reduction "$REDUCTION_DIR/reduction.json" \
+  --replay "$REDUCTION_DIR/accepted-replay.json" --out evidence/staging-review.json \
+  --accepted-bundle "$ACCEPTED_DIR/bundle.json" --accepted-review "$ACCEPTED_DIR/review.json" \
+  --accepted-perfeng-signature "$ACCEPTED_DIR/perfeng.sig" \
+  --accepted-argus-signature "$ACCEPTED_DIR/argus.sig" --signers "$TRUSTED_SIGNERS"
+```
+
+The revision review verifies the accepted signatures and identifies the
+previous and proposed digests and the changed fields. A changed digest needs
+both fresh signatures before shared replay.
+
+To qualify the approved revision locally after expiry, keep both providers
+stopped and run the pinned HTTP-capable Argus executable with local Docker:
+
+```sh
+go run ./cmd/rv replay-approved-staging --bundle "$REDUCTION_DIR/accepted-bundle.json" \
+  --sha256 "$BUNDLE_SHA256" --review evidence/staging-review.json \
+  --perfeng-signature evidence/perfeng.sig --argus-signature evidence/argus.sig \
+  --signers "$TRUSTED_SIGNERS" --runner "$ARGUS_PILOT" --out evidence/staging-approved-replay.json
+```
+
+See [the consumer CI runbook](docs/consumer-staging.md) for the approved
+artifact layout and offline workflow.
