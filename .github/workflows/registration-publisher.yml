@@ -1,0 +1,122 @@
+name: Microcks registration publisher
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit containing the reviewed registration
+        required: true
+        type: string
+      document_sha256:
+        description: SHA-256 of the exact reviewed registration bytes
+        required: true
+        type: string
+      operation:
+        description: Request owner review
+        type: choice
+        options: [request, sign]
+        default: request
+permissions: {}
+
+jobs:
+  request:
+    if: github.repository == 'stanimirivanov/release-verification' && github.ref == 'refs/heads/main' && github.actor == 'stanimirivanov' && inputs.operation == 'request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the approval job as GitHub Actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ inputs.revision }}
+          DOCUMENT_SHA: ${{ inputs.document_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$DOCUMENT_SHA" =~ ^[0-9a-f]{64}$ ]]
+          gh workflow run registration-publisher.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f operation=sign -f revision="$REVISION" -f document_sha256="$DOCUMENT_SHA"
+
+  preview:
+    if: github.repository == 'stanimirivanov/release-verification' && github.ref == 'refs/heads/main' && github.actor == 'github-actions[bot]' && inputs.operation == 'sign'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Preview the exact registration for owner review
+        env:
+          REVISION: ${{ inputs.revision }}
+          DOCUMENT_SHA: ${{ inputs.document_sha256 }}
+        run: |
+          set -euo pipefail
+          bash scripts/read-microcks-registration.sh "$REVISION" "$DOCUMENT_SHA" > "$RUNNER_TEMP/registration.json"
+          go run ./cmd/rv registration preview < "$RUNNER_TEMP/registration.json"
+          printf 'Review [the registration](%s/%s/blob/%s/benchmark/microcks-registration.json) at SHA-256 `%s` before approving.\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$REVISION" "$DOCUMENT_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Publisher workflow [checkout](%s/%s/tree/%s).\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    needs: preview
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    environment:
+      name: registration-publisher
+      url: ${{ github.server_url }}/${{ github.repository }}/blob/${{ inputs.revision }}/benchmark/microcks-registration.json
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Read the reviewed registration
+        env:
+          REVISION: ${{ inputs.revision }}
+          DOCUMENT_SHA: ${{ inputs.document_sha256 }}
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/published-registration"
+          mkdir -- "$out"
+          bash scripts/read-microcks-registration.sh "$REVISION" "$DOCUMENT_SHA" > "$out/registration.json"
+      - name: Sign the reviewed registration
+        env:
+          REVISION: ${{ inputs.revision }}
+          DOCUMENT_SHA: ${{ inputs.document_sha256 }}
+          PUBLISHER_KEY: ${{ secrets.RV_REGISTRATION_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/published-registration"
+          key=$(mktemp)
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s\n' "$PUBLISHER_KEY" > "$key"
+          unset PUBLISHER_KEY
+          actual_key=$(ssh-keygen -y -f "$key" | cut -d ' ' -f 1,2)
+          pinned_key=$(cut -d ' ' -f 1,2 benchmark/microcks-registration-publisher.pub)
+          if [[ "$actual_key" != "$pinned_key" ]]; then
+            echo 'The environment signing key does not match the reviewed publisher public key' >&2
+            exit 1
+          fi
+          ssh-keygen -q -Y sign -f "$key" -n rv-registration-v1 < "$out/registration.json" > "$out/registration.sig"
+          jq -n --rawfile document "$out/registration.json" --rawfile signature "$out/registration.sig" \
+            '{document:$document,signature:$signature}' > "$out/registration-envelope.json"
+          jq -n --arg revision "$REVISION" --arg digest "$DOCUMENT_SHA" --arg workflowRevision "$GITHUB_SHA" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            '{revision:$revision,documentSHA256:$digest,workflowRevision:$workflowRevision,run:$run}' > "$out/publisher.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-microcks-registration
+          path: ${{ runner.temp }}/published-registration
+          if-no-files-found: error

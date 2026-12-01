@@ -3,6 +3,7 @@
 set -euo pipefail
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+publisher_source="$PWD/scripts/read-microcks-registration.sh"
 go build -o "$work/rv" ./cmd/rv
 cd "$work"
 rv=(./rv registration)
@@ -167,3 +168,40 @@ grep -F "$winning_revision" "$loser.error"
 test ! -s "$loser.receipt"
 inspect | jq -e --arg winner "$winner" --arg rev "$winning_revision"   '.obligations[0] | .registration.runner == $winner and .registrationRevision == $rev' >/dev/null
 echo 'Registration lifecycle, atomic replacement and manual succession checks passed.'
+
+# Verify the protected publisher reads the reviewed Git blob and its fixed scope.
+mkdir -p publisher-checkout/benchmark
+jq '.owner="stanimirivanov" | .consumer="stanimirivanov/release-verification" |
+  .id="openapi-pagination" | .runner="microcks-conformance-ci" |
+  .provider="microcks/microcks" | .target="microcks-native-pagination"' approved.json > publisher-approved.json
+cp publisher-approved.json publisher-checkout/benchmark/microcks-registration.json
+cd publisher-checkout
+git init -q
+git config user.name 'Registration verification'
+git config user.email 'registration-verification@example.com'
+git add benchmark/microcks-registration.json
+git commit -qm 'Review the scoped registration'
+approved_commit=$(git rev-parse HEAD)
+approved_digest=$(sha256sum ../publisher-approved.json | cut -d ' ' -f 1)
+git tag -a reviewed-registration -m 'Annotated tag for the approved commit' "$approved_commit"
+reject bash "$publisher_source" "$(git rev-parse refs/tags/reviewed-registration)" "$approved_digest"
+jq '.provider="other/provider"' ../publisher-approved.json > benchmark/microcks-registration.json
+bash "$publisher_source" "$approved_commit" "$approved_digest" | cmp ../publisher-approved.json -
+reject bash "$publisher_source" "$approved_commit" "$(printf '%064d' 0)"
+git commit -qam 'Use a different provider'
+other_commit=$(git rev-parse HEAD)
+other_digest=$(sha256sum benchmark/microcks-registration.json | cut -d ' ' -f 1)
+reject bash "$publisher_source" "$other_commit" "$other_digest"
+cp ../publisher-approved.json benchmark/microcks-registration.json
+printf '\n' >> benchmark/microcks-registration.json
+git commit -qam 'Review a later scoped registration'
+later_commit=$(git rev-parse HEAD)
+later_digest=$(sha256sum benchmark/microcks-registration.json | cut -d ' ' -f 1)
+LC_ALL=C sed "s/lists all items/lists all items$(printf '\377')/" ../publisher-approved.json > benchmark/microcks-registration.json
+git commit -qam 'Use invalid UTF-8 in the assertion'
+invalid_commit=$(git rev-parse HEAD)
+invalid_digest=$(sha256sum benchmark/microcks-registration.json | cut -d ' ' -f 1)
+reject bash "$publisher_source" "$invalid_commit" "$invalid_digest"
+git checkout -q --detach "$approved_commit"
+reject bash "$publisher_source" "$later_commit" "$later_digest"
+echo 'Protected registration publisher scope and source checks passed.'

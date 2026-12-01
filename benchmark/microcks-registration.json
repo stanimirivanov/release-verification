@@ -1,0 +1,15 @@
+{
+  "id": "openapi-pagination",
+  "owner": "stanimirivanov",
+  "consumer": "stanimirivanov/release-verification",
+  "consumerRevision": "e6b5d99354275f5e69eb48fedb4248feb00429925dd6a3a7000ec7cc2316858c",
+  "provider": "microcks/microcks",
+  "target": "microcks-native-pagination",
+  "assertion": "Microcks OpenAPI conformance accepts both valid pagination examples and rejects both malformed examples for missing items",
+  "assertionRevision": "e6b5d99354275f5e69eb48fedb4248feb00429925dd6a3a7000ec7cc2316858c",
+  "runner": "microcks-conformance-ci",
+  "disclosure": {
+    "audience": ["benchmark-reviewers"],
+    "fields": ["outcome"]
+  }
+}
