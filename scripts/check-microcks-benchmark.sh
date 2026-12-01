@@ -20,6 +20,7 @@ baseline=$(realpath -- "$1")
 candidate=$(realpath -- "$2")
 verify_archive baseline "$baseline"
 verify_archive candidate "$candidate"
+echo "Running Microcks #2441 pilot qualification with a disposable registration signer." >&2
 
 mkdir -- "$3"
 out=$(realpath -- "$3")
@@ -125,13 +126,13 @@ jq -e --arg identity "$identity" '
   (.obligations[0].registration | (.owner+"/"+.consumer+"/"+.id) == $identity)
 ' snapshot.json >/dev/null
 
+scenario=$("$runner" -describe-scenario -contract catalog.openapi.yaml -seed seed.json)
 jq --slurpfile snapshot snapshot.json --arg at "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
-  --arg identity "$identity" --arg seed "$(sha seed.json)" --arg environment "$(sha environment.json)" '
-  . + {snapshot:$snapshot[0],lineage:{cohort:"natural",enrolledAt:$at},eligible:[{
+  --arg identity "$identity" --arg seed "$(sha seed.json)" --arg environment "$(sha environment.json)" \
+  --argjson scenario "$scenario" '
+  . + {snapshot:$snapshot[0],lineage:{cohort:"pilot",enrolledAt:$at},eligible:[{
     registrationIdentity:$identity,required:true,criticality:"unknown",prerequisites:[],
-    seed:("sha256:"+$seed),environment:("sha256:"+$environment),
-    scenario:{configuration:{service:"Catalog:1.0.0",testRunner:"OPEN_API_SCHEMA"},
-      startingConditions:{fixtureSHA256:$seed,reset:"fresh Microcks and catalog endpoints"}}}]}
+    seed:("sha256:"+$seed),environment:("sha256:"+$environment),scenario:$scenario}]}
 ' request.json > frozen-enrollment.json
 
 mkdir live
@@ -159,12 +160,12 @@ jq --slurpfile report live/final.json --arg finished "$(date -u '+%Y-%m-%dT%H:%M
 jq '{episodes:[.]}' archive.json | "$rv" benchmark split > split.json
 "$rv" benchmark archive < enrollment.json | cmp - archive.json
 jq '{episodes:[.]}' archive.json | "$rv" benchmark split | cmp - split.json
-jq -e '(.groups | length)==1 and .groups[0].split=="excluded"' split.json >/dev/null
+jq -e '(.groups | length)==1 and .groups[0].split=="pilot"' split.json >/dev/null
 
 jq '(.observations[0].report.attempts[] | select(.side=="candidate")).providerSHA256 = .baselineSHA256' enrollment.json |
   "$rv" benchmark archive > wrong-build-control.json
 jq -e '(.controlComplete|not) and .checks[0].finding=="incomplete"' wrong-build-control.json >/dev/null
-jq -e '( .controlComplete and (.costsComplete|not) and (.completedAt != null) and
+jq -e '(.lineage.cohort=="pilot" and .controlComplete and (.costsComplete|not) and (.completedAt != null) and
   (.checks | length)==1 and (.checks[0].report.attempts | length)==4 and
   (.checks[0].finding=="passed" or .checks[0].finding=="newly exposed failure"))' archive.json >/dev/null
 jq '{controlComplete,costsComplete,completedAt,findings:[.checks[].finding]}' archive.json

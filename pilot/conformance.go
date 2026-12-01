@@ -13,22 +13,12 @@ import (
 // named examples must agree with the overall result. The malformed response
 // must fail because it is missing the required items array.
 func CatalogConformance(result *client.TestResult, endpoint string, valid bool) error {
-	if result == nil || result.InProgress || result.TestedEndpoint != endpoint || result.Success != valid || result.TestCaseResults == nil {
-		return fmt.Errorf("unexpected conformance result: %+v", result)
+	observed, err := ObserveCatalogConformance(result, endpoint, valid)
+	if err != nil {
+		return err
 	}
-	cases := *result.TestCaseResults
-	if len(cases) != 1 || cases[0].TestStepResults == nil || len(*cases[0].TestStepResults) != 2 {
-		return fmt.Errorf("expected both listItems examples: %+v", cases)
-	}
-	remaining := map[string]bool{"first": true, "continuation": true}
-	for _, step := range *cases[0].TestStepResults {
-		if step.RequestName == nil || !remaining[*step.RequestName] {
-			return fmt.Errorf("missing or duplicate example name")
-		}
-		delete(remaining, *step.RequestName)
-		if step.Success != valid || (!valid && !missingItems(step.Message)) {
-			return fmt.Errorf("unexpected schema result for example %s", *step.RequestName)
-		}
+	if !observed.Agrees {
+		return fmt.Errorf("unexpected Catalog conformance result: %+v", observed)
 	}
 	return nil
 }
@@ -51,23 +41,29 @@ type CatalogExampleStep struct {
 	MissingItems bool   `json:"missingItems"`
 }
 
+// ObserveCatalogConformance returns an error when the required observations are
+// incomplete. A complete observation carries the assertion verdict in Agrees.
 func ObserveCatalogConformance(result *client.TestResult, endpoint string, valid bool) (CatalogConformanceResult, error) {
 	if result == nil || result.InProgress || result.TestedEndpoint != endpoint {
 		return CatalogConformanceResult{}, fmt.Errorf("conformance test did not complete against the requested endpoint")
 	}
-	out := CatalogConformanceResult{Success: result.Success, Steps: []CatalogExampleStep{}, Agrees: CatalogConformance(result, endpoint, valid) == nil}
-	if result.TestCaseResults != nil {
-		for _, test := range *result.TestCaseResults {
-			if test.TestStepResults != nil {
-				for _, step := range *test.TestStepResults {
-					var name string
-					if step.RequestName != nil {
-						name = *step.RequestName
-					}
-					out.Steps = append(out.Steps, CatalogExampleStep{name, step.Success, missingItems(step.Message)})
-				}
-			}
+	if result.TestCaseResults == nil || len(*result.TestCaseResults) != 1 || (*result.TestCaseResults)[0].OperationName != "GET /items" {
+		return CatalogConformanceResult{}, fmt.Errorf("expected a single conformance case for GET /items")
+	}
+	steps := (*result.TestCaseResults)[0].TestStepResults
+	if steps == nil || len(*steps) != 2 {
+		return CatalogConformanceResult{}, fmt.Errorf("expected both listItems example observations")
+	}
+	out := CatalogConformanceResult{Success: result.Success, Agrees: result.Success == valid}
+	remaining := map[string]bool{"first": true, "continuation": true}
+	for _, step := range *steps {
+		if step.RequestName == nil || !remaining[*step.RequestName] {
+			return CatalogConformanceResult{}, fmt.Errorf("missing or duplicate listItems example observation")
 		}
+		delete(remaining, *step.RequestName)
+		missing := missingItems(step.Message)
+		out.Steps = append(out.Steps, CatalogExampleStep{*step.RequestName, step.Success, missing})
+		out.Agrees = out.Agrees && step.Success == valid && (valid || missing)
 	}
 	slices.SortFunc(out.Steps, func(a, b CatalogExampleStep) int { return cmp.Compare(a.Example, b.Example) })
 	return out, nil

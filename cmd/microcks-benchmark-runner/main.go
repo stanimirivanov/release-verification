@@ -25,7 +25,11 @@ import (
 	microcks "microcks.io/testcontainers-go"
 )
 
-const producer = "microcks-conformance-ci"
+const (
+	producer = "microcks-conformance-ci"
+	service  = "Catalog:1.0.0"
+	strategy = client.TestRunnerTypeOPENAPISCHEMA
+)
 
 type build struct {
 	Manifest string `json:"ociManifest"`
@@ -53,7 +57,7 @@ func fileSHA(path string) (string, error) {
 
 func scenario(seed string) live.Scenario {
 	return live.Scenario{
-		Config: map[string]string{"service": "Catalog:1.0.0", "testRunner": "OPEN_API_SCHEMA"},
+		Config: map[string]string{"service": service, "testRunner": string(strategy)},
 		Start:  map[string]string{"fixtureSHA256": seed, "reset": "fresh Microcks and catalog endpoints"},
 	}
 }
@@ -95,7 +99,7 @@ func observe(ctx context.Context, image, contract string, seed fixture) (out con
 		out   *pilot.CatalogConformanceResult
 	}{{validPort, true, &out.Valid}, {malformedPort, false, &out.Malformed}} {
 		endpoint := fmt.Sprintf("http://host.testcontainers.internal:%d", check.port)
-		test, err := mc.TestEndpoint(ctx, &client.TestRequest{ServiceId: "Catalog:1.0.0", RunnerType: client.TestRunnerTypeOPENAPISCHEMA, TestEndpoint: endpoint, Timeout: 10000})
+		test, err := mc.TestEndpoint(ctx, &client.TestRequest{ServiceId: service, RunnerType: strategy, TestEndpoint: endpoint, Timeout: 10000})
 		if err != nil {
 			return out, err
 		}
@@ -113,19 +117,8 @@ func run() error {
 	contract := flag.String("contract", "", "pinned OpenAPI catalog artifact")
 	seedFile := flag.String("seed", "", "pinned catalog fixture descriptor")
 	provenanceFile := flag.String("provenance", "", "pinned upstream build identity crosswalk")
+	describe := flag.Bool("describe-scenario", false, "validate the fixture and print its scenario")
 	flag.Parse()
-	var req live.Request
-	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
-		return err
-	}
-	self, err := os.Executable()
-	if err != nil {
-		return err
-	}
-	revision, err := fileSHA(self)
-	if err != nil {
-		return err
-	}
 	data, err := os.ReadFile(*seedFile)
 	if err != nil {
 		return err
@@ -138,12 +131,30 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if contractSHA != seed.ContractSHA || seed.CatalogVariant != "candidate" || seed.MalformedBody != "{}" {
+		return errors.New("invalid Catalog conformance fixture")
+	}
 	setup := scenario(fmt.Sprintf("%x", sha256.Sum256(data)))
+	if *describe {
+		return json.NewEncoder(os.Stdout).Encode(setup)
+	}
+
+	var req live.Request
+	if err := json.NewDecoder(os.Stdin).Decode(&req); err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	revision, err := fileSHA(self)
+	if err != nil {
+		return err
+	}
 	reg := req.Receipt.Registration
 	if reg.Runner != producer || reg.ConsumerRevision != revision || reg.AssertionRevision != revision ||
-		req.Scenario == nil || !reflect.DeepEqual(*req.Scenario, setup) || contractSHA != seed.ContractSHA ||
-		seed.CatalogVariant != "candidate" || seed.MalformedBody != "{}" {
-		return errors.New("runner, conformance assertion or fixture does not match enrollment")
+		req.Scenario == nil || !reflect.DeepEqual(*req.Scenario, setup) {
+		return errors.New("runner or conformance scenario does not match enrollment")
 	}
 	provenance, err := os.ReadFile(*provenanceFile)
 	if err != nil {
