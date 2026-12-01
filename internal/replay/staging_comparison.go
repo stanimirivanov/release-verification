@@ -85,48 +85,50 @@ func packageStagingComparison(capture, out string) error {
 		}
 		bundle.Cases[spec.name] = stagingComparisonCase{har, source, spec.matches()}
 	}
-	if err := validateComparisonIdentities(bundle); err != nil {
+	if _, err := prepareStagingComparison(bundle); err != nil {
 		return err
-	}
-	for _, spec := range comparisonCases {
-		if _, _, err := validateComparisonCase(bundle.Cases[spec.name], spec); err != nil {
-			return fmt.Errorf("%s: %w", spec.name, err)
-		}
 	}
 	return filestate.Write(out, bundle)
 }
 
-func validateComparisonIdentities(bundle stagingComparisonBundle) error {
+type preparedStagingCase struct {
+	stagingComparisonCase
+	spec      stagingCaseSpec
+	exchanges []stagingExchange
+	expiry    time.Time
+}
+
+func prepareStagingComparison(bundle stagingComparisonBundle) ([]preparedStagingCase, error) {
 	if bundle.SchemaVersion != 2 || bundle.Image != microcksfixture.Image || len(bundle.Cases) != len(comparisonCases) {
-		return errors.New("invalid staging comparison bundle")
+		return nil, errors.New("invalid staging comparison bundle")
 	}
 	baseline, candidate := bundle.Cases["baseline"].Traversal, bundle.Cases["candidate"].Traversal
 	if baseline.ProviderSHA == candidate.ProviderSHA ||
 		baseline.ProviderSHA != bundle.Cases["baseline-control"].Traversal.ProviderSHA ||
 		candidate.ProviderSHA != bundle.Cases["candidate-control"].Traversal.ProviderSHA {
-		return errors.New("invalid staging comparison provider identities")
+		return nil, errors.New("invalid staging comparison provider identities")
 	}
 	seen := make(map[string]bool)
+	prepared := make([]preparedStagingCase, 0, len(comparisonCases))
 	for _, spec := range comparisonCases {
-		source := bundle.Cases[spec.name].Traversal
+		c := bundle.Cases[spec.name]
+		source := c.Traversal
 		if !validStagingTraversal(source, spec.scenario, spec.outcome) || source.ObservationSHA == "" ||
 			source.ReaderRevision != baseline.ReaderRevision || seen[source.TraversalID] {
-			return fmt.Errorf("%s: invalid staging comparison traversal identity", spec.name)
+			return nil, fmt.Errorf("%s: invalid staging comparison traversal identity", spec.name)
 		}
-		if _, err := validateStagingClocks(source); err != nil {
-			return fmt.Errorf("%s: %w", spec.name, err)
+		want := spec.matches()
+		if !slices.Equal(c.Matching, want) {
+			return nil, fmt.Errorf("%s: invalid staging comparison matching rules", spec.name)
+		}
+		exchanges, expiry, err := validateStagingCapture(c.HAR, source, want, spec.reviewedPages)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", spec.name, err)
 		}
 		seen[source.TraversalID] = true
+		prepared = append(prepared, preparedStagingCase{c, spec, exchanges, expiry})
 	}
-	return nil
-}
-
-func validateComparisonCase(c stagingComparisonCase, spec stagingCaseSpec) ([]stagingExchange, time.Time, error) {
-	want := spec.matches()
-	if !slices.Equal(c.Matching, want) {
-		return nil, time.Time{}, errors.New("invalid staging comparison matching rules")
-	}
-	return validateStagingCapture(c.HAR, c.Traversal, want, spec.reviewedPages)
+	return prepared, nil
 }
 
 type stagingSimulation func(context.Context, []microcksfixture.Artifact, func(*http.Client, string) error) error
@@ -138,18 +140,19 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 	if decodeStaging(data, &bundle) != nil {
 		return errors.New("invalid staging comparison bundle JSON")
 	}
-	if err := validateComparisonIdentities(bundle); err != nil {
+	prepared, err := prepareStagingComparison(bundle)
+	if err != nil {
 		return err
 	}
 
-	// The package binds completed live results to these four traversals. Replay
-	// can only update the verification of those results.
+	// All sources now support the completed live comparison. Replay can only
+	// update the verification of those results.
 	report.LiveFinding = "newly exposed failure"
-	report.Cases = make(map[string]*stagingCaseReport, len(comparisonCases))
-	for _, spec := range comparisonCases {
-		caseReport := newStagingReport(bundle.Cases[spec.name].Traversal, bundle.Image, report.BundleSHA, started)
+	report.Cases = make(map[string]*stagingCaseReport, len(prepared))
+	for _, c := range prepared {
+		caseReport := newStagingReport(c.Traversal, bundle.Image, report.BundleSHA, started)
 		caseReport.Stage = "runner identity"
-		report.Cases[spec.name] = &stagingCaseReport{stagingReport: caseReport}
+		report.Cases[c.spec.name] = &stagingCaseReport{stagingReport: caseReport}
 	}
 	report.Stage = "runner identity"
 	if err := filestate.Write(out, report); err != nil {
@@ -176,11 +179,11 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 
 	report.Stage = "case replay"
 	var result error
-	for _, spec := range comparisonCases {
-		caseReport := report.Cases[spec.name]
+	for _, c := range prepared {
+		caseReport := report.Cases[c.spec.name]
 		caseReport.ReplayProtocol = protocol
-		if err := runStagingCase(ctx, bundle.Cases[spec.name], spec, executable, caseReport, simulate); err != nil {
-			result = errors.Join(result, fmt.Errorf("%s: %w", spec.name, err))
+		if err := runStagingCase(ctx, c, executable, caseReport, simulate); err != nil {
+			result = errors.Join(result, fmt.Errorf("%s: %w", c.spec.name, err))
 		}
 		if err := filestate.Write(out, report); err != nil {
 			return errors.Join(result, err)
@@ -193,25 +196,20 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 	return nil
 }
 
-func runStagingCase(ctx context.Context, c stagingComparisonCase, spec stagingCaseSpec, runner string,
+func runStagingCase(ctx context.Context, c preparedStagingCase, runner string,
 	report *stagingCaseReport, simulate stagingSimulation,
 ) error {
 	if err := ctx.Err(); err != nil {
 		report.Stage = "case startup"
 		return err
 	}
-	report.Stage = "capture validation"
-	exchanges, expiry, err := validateComparisonCase(c, spec)
-	if err != nil {
-		return err
-	}
 	report.Stage = "snapshot expiry"
-	if !report.ReplayStartedAt.After(expiry) {
+	if !report.ReplayStartedAt.After(c.expiry) {
 		return errors.New("replay must start after the original snapshot expiry")
 	}
 
 	report.Stage = "Microcks startup and import"
-	artifacts, err := stagingArtifacts(c.Matching, exchanges)
+	artifacts, err := stagingArtifacts(c.Matching, c.exchanges)
 	if err != nil {
 		return err
 	}
@@ -228,7 +226,7 @@ func runStagingCase(ctx context.Context, c stagingComparisonCase, spec stagingCa
 
 		report.Stage = "reader replay"
 		observed, requests, err := replayStagingTraversal(ctx, report.ReplayProtocol, client, endpoint, runner,
-			spec.claimedPages, c.Matching, exchanges, c.Traversal.ValidationTimes)
+			c.spec.claimedPages, c.Matching, c.exchanges, c.Traversal.ValidationTimes)
 		if err != nil {
 			return err
 		}

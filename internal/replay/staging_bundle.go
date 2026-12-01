@@ -185,8 +185,7 @@ func validateStagingCapture(har string, source stagingTraversal, matches []reque
 }
 
 type stagingClockWindow struct {
-	first, last, expires time.Time
-	freshnessChecked     bool
+	first, expires time.Time
 }
 
 func validateStagingClocks(source stagingTraversal) (stagingClockWindow, error) {
@@ -204,7 +203,7 @@ func validateStagingClocks(source stagingTraversal) (stagingClockWindow, error) 
 	if errFirst != nil || errLast != nil || first.Before(generated) || last.Before(first) || !last.Before(expires) {
 		return stagingClockWindow{}, errors.New("invalid staging clock evidence")
 	}
-	return stagingClockWindow{first, last, expires, wantClocks == 2}, nil
+	return stagingClockWindow{first, expires}, nil
 }
 
 func validateStagingPage(bodyText string, recorded stagingSnapshot, reviewedSHA string) error {
@@ -269,9 +268,9 @@ func importSanitizedHAR(data string, matches []requestMatch, window stagingClock
 	var previous time.Time
 	for i, entry := range source.Log.Entries {
 		started, err := time.Parse(time.RFC3339Nano, entry.StartedAt)
+		// The reader fetches every page before calling its first validation clock.
 		if err != nil || !harStartedUTC.MatchString(entry.StartedAt) || entry.Response.Content.Text == "" ||
-			started.Before(previous) || !started.Before(window.expires) ||
-			(i == 0 && started.After(window.first)) || (window.freshnessChecked && started.After(window.last)) {
+			started.Before(previous) || started.After(window.first) {
 			return nil, errInvalid
 		}
 		exchanges[i] = stagingExchange{startedAt: entry.StartedAt, body: entry.Response.Content.Text}
