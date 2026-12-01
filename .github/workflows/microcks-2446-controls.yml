@@ -1,0 +1,83 @@
+name: Run approved Microcks #2446 paired controls
+on:
+  push:
+    branches: [evidence/m4-microcks-2446-control]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  control:
+    name: Approved natural paired controls
+    runs-on: ubuntu-24.04
+    environment: microcks-2446-control
+    timeout-minutes: 18
+    env:
+      APPROVED_SHA: 574df352c4d8b74948431143e8a0afbee48e57187023d73f37934ba2218cd555
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fetch and verify the existing GitHub build and publisher artifacts
+        env:
+          GH_READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          proof="$RUNNER_TEMP/rv-2446"
+          mkdir -p "$proof/retained"
+          fetch() {
+            local id=$1 expected=$2 output=$3
+            curl -fsSL --retry 3 -H "Authorization: Bearer $GH_READ_TOKEN" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" -o "$output"
+            printf '%s  %s\n' "$expected" "$output" | sha256sum --status --check
+          }
+          fetch 15548361443 1499bedd1161de2e080860b32fc26d4c06caefa9c225a649e149d931aa0deb92 "$proof/baseline.zip"
+          fetch 15548009154 e5bc0122e1640cede4de7875cabf52860218d2e1acdb06a87544911cf251319c "$proof/candidate.zip"
+          fetch 15548479722 6a6f65d9fc3b95faf10e03e22725d76c64a85b149ae1821d40b594eadfccfb50 "$proof/publisher.zip"
+      - name: Restore only the approved eligibility snapshot
+        env:
+          RV_APPROVED_SNAPSHOT: ${{ secrets.RV_MICROCKS_2446_APPROVED_SNAPSHOT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          frozen="$RUNNER_TEMP/rv-2446/retained/frozen-enrollment.json"
+          printf '%s' "$RV_APPROVED_SNAPSHOT" > "$frozen"
+          if ! printf '%s  %s\n' "$APPROVED_SHA" "$frozen" | sha256sum --status --check; then
+            printf '\n' >> "$frozen"
+          fi
+          printf '%s  %s\n' "$APPROVED_SHA" "$frozen" | sha256sum --status --check
+      - name: Verify the registry, build identities, and paired observations
+        run: |
+          set -euo pipefail
+          umask 077
+          .github/microcks-2446-control.sh "$RUNNER_TEMP/rv-2446"
+      - name: Encrypt the retained evidence for the custodian
+        if: always()
+        run: |
+          set -euo pipefail
+          umask 077
+          proof="$RUNNER_TEMP/rv-2446"
+          if [[ ! -s "$proof/retained/frozen-enrollment.json" ]]; then exit 0; fi
+          tar -C "$proof/retained" -cf "$proof/evidence.tar" .
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$proof/evidence.tar" \
+            -out "$proof/control.cms" .github/microcks-2446-evidence-custodian.pem
+          archive=''
+          if [[ -s "$proof/retained/archive.json" ]]; then
+            archive=$(sha256sum "$proof/retained/archive.json" | cut -d ' ' -f1)
+          fi
+          jq -n --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg commit "$GITHUB_SHA" \
+            --arg sha "$archive" --arg approved "$APPROVED_SHA" \
+            '{run:$run,attempt:$attempt,commit:$commit,archiveSHA256:$sha,approvedSHA256:$approved}' > "$proof/identity.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: microcks-2446-control-evidence
+          path: |
+            ${{ runner.temp }}/rv-2446/control.cms
+            ${{ runner.temp }}/rv-2446/identity.json
+          retention-days: 30
+          if-no-files-found: error
