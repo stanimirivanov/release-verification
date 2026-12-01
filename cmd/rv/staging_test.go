@@ -92,7 +92,11 @@ func TestStagingReplayRejectsWrongBundleDigest(t *testing.T) {
 func TestStagingReplayThroughMicrocksAfterExpiry(t *testing.T) {
 	capture, runner := os.Getenv("RV_STAGING_CAPTURE"), os.Getenv("RV_STAGING_READER")
 	if capture == "" || runner == "" {
-		t.Skip("requires a stopped staging traversal capture and its replay-capable Argus runner")
+		t.Skip("requires a stopped staging traversal capture and its pinned Argus runner")
+	}
+	protocol := os.Getenv("RV_STAGING_PROTOCOL")
+	if protocol == "" {
+		protocol = "http"
 	}
 	dir := t.TempDir()
 	bundle := filepath.Join(dir, "bundle.json")
@@ -119,6 +123,9 @@ func TestStagingReplayThroughMicrocksAfterExpiry(t *testing.T) {
 	var report struct {
 		Status            string
 		ReplayAgreement   string
+		ReplayProtocol    string
+		AgreementBasis    string
+		LiveOutcome       string
 		BundleSHA256      string
 		HARSHA256         string
 		Snapshot          snapshot
@@ -133,7 +140,7 @@ func TestStagingReplayThroughMicrocksAfterExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Status != "verified" || report.ReplayAgreement != "agreed" ||
+	if report.Status != "verified" || report.ReplayAgreement != "agreed" || report.ReplayProtocol != protocol ||
 		report.BundleSHA256 != bundleSHA || report.HARSHA256 != live.HARSHA256 ||
 		report.Snapshot != live.Snapshot || !report.ReplayStartedAt.After(expiry) ||
 		!reflect.DeepEqual(report.ValidationTimes, live.ValidationTimes) ||
@@ -151,12 +158,23 @@ func TestStagingReplayThroughMicrocksAfterExpiry(t *testing.T) {
 	if want := fmt.Sprintf("%x", sha256.Sum256([]byte(har.Log.Entries[0].Response.Content.Text))); report.ResponseSHA256 != want {
 		t.Fatalf("response digest %q, want %q", report.ResponseSHA256, want)
 	}
-	var want, got any
-	if err := json.Unmarshal(live.Observation, &want); err != nil {
-		t.Fatal(err)
+	var replayed struct{ Outcome string }
+	if err := json.Unmarshal(report.Observation, &replayed); err != nil || replayed.Outcome != report.LiveOutcome {
+		t.Fatalf("replayed outcome %q differs from live %q (%v)", replayed.Outcome, report.LiveOutcome, err)
 	}
-	if err := json.Unmarshal(report.Observation, &got); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("replayed observation %s differs from live %s (%v)", report.Observation, live.Observation, err)
+	if len(live.Observation) == 0 {
+		if report.AgreementBasis != "outcome" {
+			t.Fatalf("expected outcome-only agreement, got %q", report.AgreementBasis)
+		}
+	} else {
+		var want, got any
+		if err := json.Unmarshal(live.Observation, &want); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(report.Observation, &got); err != nil || !reflect.DeepEqual(got, want) ||
+			report.AgreementBasis != "full-observation" {
+			t.Fatalf("replayed observation %s differs from live %s (%v), basis %q", report.Observation, live.Observation, err, report.AgreementBasis)
+		}
 	}
 	t.Logf("verified bundle %s replayed %s after snapshot expiry %s", bundleSHA, report.ReplayStartedAt, expiry)
 }

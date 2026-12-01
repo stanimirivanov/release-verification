@@ -136,9 +136,9 @@ RV_STAGING_PROVIDER="$PERFENG_TEST" RV_STAGING_READER="$ARGUS_PILOT" \
 
 ## Replay the single-page staging capture after expiry
 
-Build the Argus pilot from a revision that supports `--staging-replay-endpoint`
-and use that exact executable for both capture and replay. Capture a fresh
-single-page traversal as above. The capture command stops and reaps the
+Use the exact Argus executable pinned in the capture's `readerRevision`. For
+fresh captures, build a pilot that supports `--staging-replay-endpoint` and
+capture the traversal as above. The capture command stops and reaps the
 disposable Perfeng and recorder processes before it returns. Use a local Linux
 Docker daemon and wait until the original `snapshot.validUntil` recorded in
 `traversal.json` has passed.
@@ -160,19 +160,25 @@ fixture. It verifies the original generation and expiry timestamps against
 the traversal and validates the ordering of both clock readings.
 
 Replay imports the fixture and its explicit dispatcher into the pinned
-Microcks image on a fresh internal Docker network. The Argus runner receives
-a loopback endpoint for that mock and its two recorded clock readings.
-Release Verification checks the HTTP response body byte-for-byte against the
-HAR before forwarding it to Argus. It also checks that Microcks rejects
-unknown cursors, extra query parameters and other methods and paths. The
-report records the replay start time, the original snapshot window, both clock
-readings, the served body digest and the Argus observation. An import or
-identity error, a mismatch or interrupted replay yields incomplete evidence.
+Microcks image on a fresh internal Docker network. Release Verification checks
+that Microcks rejects unknown cursors, extra query parameters and other methods
+and paths. It probes the pinned runner's help once to select its replay protocol.
+If the runner supports `--staging-replay-endpoint`, Argus requests the response
+through a loopback relay. Release Verification checks the body from Microcks
+byte-for-byte against the HAR before forwarding it. An earlier runner that
+advertises only `--staging-verify` receives the verified Microcks JSON body
+and the recorded clock readings in its standard-input fixture. Both protocols
+execute the pinned reader and assertion with the original clock readings.
+A failed attempt keeps its selected protocol.
 
-Earlier standalone captures that only recorded the passing outcome still
-import without an observation digest. They remain pinned to their original
-Argus binary. Capture again with the replay-capable binary to verify the
-full observation over HTTP.
+The report records the protocol, replay start time, original snapshot window,
+clock readings, exact Microcks body digest and Argus observation. Captures with
+a recorded observation use `full-observation` agreement, which compares the
+outcome and the observation digest. Earlier captures with only the recorded
+outcome use `outcome` agreement. A completed assertion that differs from live
+evidence records `replayAgreement: "disagreed"`. Identity, import and interrupted
+replay errors leave verification incomplete. On SIGINT or SIGTERM, replay
+cancels the active work, runs bounded cleanup and writes the final report.
 
 Run the Go qualification using the stopped capture and its runner:
 
@@ -180,6 +186,9 @@ Run the Go qualification using the stopped capture and its runner:
 RV_STAGING_CAPTURE="$PWD/evidence/staging-single" RV_STAGING_READER="$ARGUS_PILOT" \
   go test -count=1 -v ./cmd/rv -run '^TestStaging'
 ```
+
+Set `RV_STAGING_PROTOCOL=verified-microcks-body` when qualifying an earlier
+capture with its original runner.
 
 ## Capture the Perfeng staging pagination comparison
 

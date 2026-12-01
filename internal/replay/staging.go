@@ -13,9 +13,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/stanimirivanov/release-verification/internal/filestate"
@@ -27,12 +30,24 @@ const (
 	stagingVersion  = "1.0.0"
 	stagingMockPath = "/rest/" + stagingService + "/" + stagingVersion
 	stagingExample  = "2000-01-01T00:00:00Z"
+
+	stagingHTTPFlag   = "--staging-replay-endpoint"
+	stagingVerifyFlag = "--staging-verify"
+)
+
+type stagingProtocol string
+
+const (
+	stagingHTTP         stagingProtocol = "http"
+	stagingVerifiedBody stagingProtocol = "verified-microcks-body"
 )
 
 type stagingReport struct {
 	Status            string           `json:"status"`
 	Stage             string           `json:"stage"`
 	Agreement         string           `json:"replayAgreement"`
+	AgreementBasis    string           `json:"agreementBasis,omitempty"`
+	ReplayProtocol    stagingProtocol  `json:"replayProtocol,omitempty"`
 	BundleSHA         string           `json:"bundleSHA256,omitempty"`
 	HARSHA256         string           `json:"harSHA256,omitempty"`
 	ProviderSHA       string           `json:"providerBuildSHA256,omitempty"`
@@ -75,6 +90,8 @@ func RunStaging(args []string) (result error) {
 	if err := distinctOutput(*out, *bundlePath, *runner); err != nil {
 		return err
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	report := stagingReport{
 		Status: "incomplete", Stage: "bundle identity", Agreement: "unavailable",
 		BundleSHA: *expectedSHA, ReplayStartedAt: time.Now().UTC(),
@@ -105,6 +122,10 @@ func RunStaging(args []string) (result error) {
 	report.LiveOutcome, report.TraversalID = source.Outcome, source.TraversalID
 	report.Snapshot, report.MicrocksImage = &source.Snapshot, bundle.Image
 	report.LiveObservation, report.RecordedTimes = source.ObservationSHA, source.ValidationTimes
+	report.AgreementBasis = "outcome"
+	if source.ObservationSHA != "" {
+		report.AgreementBasis = "full-observation"
+	}
 	report.Stage = "snapshot expiry"
 	if !report.ReplayStartedAt.After(exchange.expires) {
 		return errors.New("replay must start after the original snapshot expiry")
@@ -121,9 +142,16 @@ func RunStaging(args []string) (result error) {
 		return err
 	}
 
-	report.Stage = "Microcks startup and import"
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	report.Stage = "runner replay protocol"
+	protocol, err := detectStagingProtocol(ctx, executable)
+	if err != nil {
+		return err
+	}
+	report.ReplayProtocol = protocol
+
+	report.Stage = "Microcks startup and import"
 	artifacts, err := stagingArtifacts(bundle.Matching, exchange)
 	if err != nil {
 		return err
@@ -137,12 +165,13 @@ func RunStaging(args []string) (result error) {
 			return err
 		}
 
-		report.Stage = "reader HTTP replay"
-		observed, responseSHA, err := stageReaderHTTP(ctx, client, endpoint, executable, exchange.body, source.ValidationTimes)
+		report.Stage = "reader replay"
+		observed, responseSHA, err := replayStagingPage(ctx, protocol, client, endpoint, executable, bundle.Matching,
+			exchange.body, source.ValidationTimes)
+		report.ResponseSHA = responseSHA
 		if err != nil {
 			return err
 		}
-		report.ResponseSHA = responseSHA
 		report.Observation, report.ValidationTimes = &observed.Observation, observed.ValidationTimes
 		report.Stage = "observation agreement"
 		if observed.Observation.Outcome != source.Outcome ||
@@ -157,8 +186,38 @@ func RunStaging(args []string) (result error) {
 	if err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	report.Status, report.Stage = "verified", "complete"
 	return nil
+}
+
+func detectStagingProtocol(ctx context.Context, runner string) (stagingProtocol, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := stagingRunnerCommand(ctx, runner, "--help")
+	var help limitedOutput
+	cmd.Stdout, cmd.Stderr = &help, &help
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("read staging replay runner synopsis: %w", err)
+	}
+
+	synopsis, _, _ := strings.Cut(help.buf.String(), "\n")
+	synopsis, ok := strings.CutPrefix(synopsis, "usage: performance-catalog-pilot ")
+	if !ok {
+		return "", errors.New("unrecognized staging replay runner synopsis")
+	}
+	options := strings.FieldsFunc(synopsis, func(r rune) bool {
+		return strings.ContainsRune(" \t[]|", r)
+	})
+	if slices.Contains(options, stagingHTTPFlag) {
+		return stagingHTTP, nil
+	}
+	if slices.Contains(options, stagingVerifyFlag) {
+		return stagingVerifiedBody, nil
+	}
+	return "", errors.New("pinned runner does not advertise a staging replay protocol")
 }
 
 func pinExecutable(source, target, expected string) error {
@@ -261,7 +320,32 @@ func checkMicrocksMatching(ctx context.Context, client *http.Client, endpoint st
 	return statuses, nil
 }
 
-func stageReaderHTTP(ctx context.Context, client *http.Client, target, runner, expectedBody string, times []string) (stagingObservation, string, error) {
+func replayStagingPage(ctx context.Context, protocol stagingProtocol, client *http.Client, target, runner string,
+	matching requestMatch, expectedBody string, times []string,
+) (stagingObservation, string, error) {
+	if protocol == stagingHTTP {
+		return stageReaderHTTP(ctx, client, target, runner, matching, expectedBody, times)
+	}
+	body, err := readMicrocksPage(ctx, client, target, matching, expectedBody)
+	if err != nil {
+		return stagingObservation{}, "", err
+	}
+	// Embed the verified body verbatim. Marshaling a json.RawMessage would
+	// compact the response before the pinned runner decodes the JSON value.
+	var input bytes.Buffer
+	input.WriteString(`{"response":`)
+	input.Write(body)
+	input.WriteString(`,"validationTimes":`)
+	clock, _ := json.Marshal(times)
+	input.Write(clock)
+	input.WriteByte('}')
+	observed, err := runStagingReader(ctx, runner, input.Bytes(), times, stagingVerifyFlag)
+	return observed, SHA256(body), err
+}
+
+func stageReaderHTTP(ctx context.Context, client *http.Client, target, runner string, matching requestMatch,
+	expectedBody string, times []string,
+) (stagingObservation, string, error) {
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		return stagingObservation{}, "", err
@@ -273,12 +357,12 @@ func stageReaderHTTP(ctx context.Context, client *http.Client, target, runner, e
 	}
 	exchange := make(chan exchangeResult, 1)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if attempts.Add(1) != 1 || r.Method != http.MethodGet || r.URL.EscapedPath() != stagingRoute ||
-			r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 {
+		if attempts.Add(1) != 1 || r.Method != matching.Method || r.URL.EscapedPath() != matching.Path ||
+			r.URL.RawQuery != matching.RawQuery || r.URL.ForceQuery || r.ContentLength != 0 {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		data, err := readMicrocksPage(r.Context(), client, target, expectedBody)
+		data, err := readMicrocksPage(r.Context(), client, target, matching, expectedBody)
 		if err != nil {
 			exchange <- exchangeResult{err: err}
 			w.WriteHeader(http.StatusBadGateway)
@@ -292,7 +376,12 @@ func stageReaderHTTP(ctx context.Context, client *http.Client, target, runner, e
 	go func() { _ = server.Serve(listener) }()
 	defer server.Close()
 
-	observed, err := runStagingReader(ctx, runner, "http://"+listener.Addr().String()+stagingRoute, times)
+	endpoint := "http://" + listener.Addr().String() + matching.Path
+	if matching.RawQuery != "" {
+		endpoint += "?" + matching.RawQuery
+	}
+	input, _ := json.Marshal(replayClock{ValidationTimes: times})
+	observed, err := runStagingReader(ctx, runner, input, times, stagingHTTPFlag, endpoint)
 	if attempts.Load() != 1 {
 		return stagingObservation{}, "", errors.New("reader did not make exactly one replay request")
 	}
@@ -307,11 +396,12 @@ func stageReaderHTTP(ctx context.Context, client *http.Client, target, runner, e
 	}
 }
 
-func readMicrocksPage(ctx context.Context, client *http.Client, target, expectedBody string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+func readMicrocksPage(ctx context.Context, client *http.Client, target string, matching requestMatch, expectedBody string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, matching.Method, target, nil)
 	if err != nil {
 		return nil, err
 	}
+	req.URL.RawQuery = matching.RawQuery
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -328,18 +418,22 @@ func readMicrocksPage(ctx context.Context, client *http.Client, target, expected
 	return data, nil
 }
 
-func runStagingReader(ctx context.Context, runner, endpoint string, times []string) (stagingObservation, error) {
-	input, _ := json.Marshal(replayClock{ValidationTimes: times})
-	cmd := exec.CommandContext(ctx, runner, "--staging-replay-endpoint", endpoint)
+func stagingRunnerCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = []string{}
-	cmd.Dir = filepath.Dir(runner)
+	cmd.Dir = filepath.Dir(path)
 	cmd.WaitDelay = time.Second
+	return cmd
+}
+
+func runStagingReader(ctx context.Context, runner string, input []byte, times []string, args ...string) (stagingObservation, error) {
+	cmd := stagingRunnerCommand(ctx, runner, args...)
 	cmd.Stdin = bytes.NewReader(input)
 	var response limitedOutput
 	cmd.Stdout = &response
 	var observed stagingObservation
 	if err := cmd.Run(); err != nil {
-		return observed, fmt.Errorf("consumer HTTP replay runner unavailable: %w", err)
+		return observed, fmt.Errorf("consumer replay runner unavailable: %w", err)
 	}
 	if decodeStaging(response.buf.Bytes(), &observed) != nil || observed.Observation.Output == nil ||
 		(observed.Observation.Outcome != "passed" && observed.Observation.Outcome != "failed") {
