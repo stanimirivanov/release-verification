@@ -143,10 +143,8 @@ func ReduceStaging(args []string) (result error) {
 		return errors.New("duplicate capture must exactly match the retained baseline traversal")
 	}
 
-	report.DuplicateBaseline.TraversalID = traversal.TraversalID
-	report.DuplicateBaseline.HARSHA256 = traversal.HARSHA256
-	report.DuplicateBaseline.Exchanges = len(baseline.exchanges)
-	report.DuplicateBaseline.Reason = "The extra capture repeats the same traversal, ordered exchanges, clocks and live observation."
+	report.DuplicateBaseline = equivalentStagingDuplicate(baseline)
+	report.DuplicateBaseline.Outcome = "incomplete"
 	if err := recordStagingRetention(&report, prepared); err != nil {
 		return err
 	}
@@ -210,6 +208,14 @@ func publishStagingReduction(staged, target string, report stagingReductionRepor
 	return publishReductionDirectory(staged, target)
 }
 
+func equivalentStagingDuplicate(baseline preparedStagingCase) *stagingDuplicateTrial {
+	return &stagingDuplicateTrial{
+		Outcome: "removed", TraversalID: baseline.Traversal.TraversalID,
+		HARSHA256: baseline.Traversal.HARSHA256, Exchanges: len(baseline.exchanges),
+		Reason: "The extra capture repeats the same traversal, ordered exchanges, clocks and live observation.",
+	}
+}
+
 func recordStagingRetention(report *stagingReductionReport, prepared []preparedStagingCase) error {
 	reasons := map[string]string{
 		"baseline":          "All three pages and every integrity-covered resource are needed for baseline acceptance.",
@@ -234,9 +240,9 @@ func recordStagingRetention(report *stagingReductionReport, prepared []preparedS
 	return nil
 }
 
-func runStagingResourceTrial(ctx context.Context, report *stagingReductionReport, baseline preparedStagingCase,
-	runner, out string, started time.Time,
-) error {
+func deriveStagingResourceTrial(baseline preparedStagingCase, sourceSHA string,
+	retainedResources int,
+) (preparedStagingCase, stagingTrialFixture, *stagingResourceTrial, error) {
 	// Omit the final item on the first page. Keep the pagination envelope,
 	// snapshot claim, and both continuation responses unchanged.
 	trial := baseline
@@ -244,42 +250,59 @@ func runStagingResourceTrial(ctx context.Context, report *stagingReductionReport
 	original := []byte(trial.exchanges[0].body)
 	var page stagingPageItems
 	if err := json.Unmarshal(original, &page); err != nil {
-		return err
+		return preparedStagingCase{}, stagingTrialFixture{}, nil, err
 	}
-	if len(page.Items) < 2 || page.Snapshot.TotalItems != report.Retained["baseline"].Resources ||
+	if len(page.Items) < 2 || page.Snapshot.TotalItems != retainedResources ||
 		!digest.MatchString(page.Snapshot.Reference.SHA256) {
-		return errors.New("invalid baseline resource trial claims")
+		return preparedStagingCase{}, stagingTrialFixture{}, nil, errors.New("invalid baseline resource trial claims")
 	}
 	var removed struct {
 		Reference struct{ ID string } `json:"reference"`
 	}
 	if err := json.Unmarshal(page.Items[len(page.Items)-1], &removed); err != nil || removed.Reference.ID == "" {
-		return errors.New("invalid baseline resource trial item")
+		return preparedStagingCase{}, stagingTrialFixture{}, nil, errors.New("invalid baseline resource trial item")
 	}
 
 	var body map[string]json.RawMessage
 	if err := json.Unmarshal(original, &body); err != nil {
-		return err
+		return preparedStagingCase{}, stagingTrialFixture{}, nil, err
 	}
 	items, err := json.Marshal(page.Items[:len(page.Items)-1])
 	if err != nil {
-		return err
+		return preparedStagingCase{}, stagingTrialFixture{}, nil, err
 	}
 	body["items"] = items
 	changed, err := json.Marshal(body)
 	if err != nil {
-		return err
+		return preparedStagingCase{}, stagingTrialFixture{}, nil, err
 	}
 	trial.exchanges[0].body = string(changed)
 	har, err := json.Marshal(recorderHAR(trial.exchanges, trial.Matching))
 	if err != nil {
-		return err
+		return preparedStagingCase{}, stagingTrialFixture{}, nil, err
 	}
 	fixture := stagingTrialFixture{
-		SourceBundleSHA256: report.SourceSHA256, BaseTraversalID: trial.Traversal.TraversalID, Image: microcksfixture.Image,
+		SourceBundleSHA256: sourceSHA, BaseTraversalID: trial.Traversal.TraversalID, Image: microcksfixture.Image,
 		ReaderRevision: trial.Traversal.ReaderRevision, AssertionRevision: trial.Traversal.Assertion,
 		ValidationTimes: trial.Traversal.ValidationTimes, Matching: trial.Matching, HAR: string(har),
 	}
+	evidence := &stagingResourceTrial{
+		Outcome: "incomplete", RemovedResourceID: removed.Reference.ID,
+		DeclaredResources:     page.Snapshot.TotalItems,
+		DeclaredCatalogSHA256: page.Snapshot.Reference.SHA256,
+		Reason:                "Removing the resource leaves the original count and catalog digest claiming the complete snapshot.",
+	}
+	return trial, fixture, evidence, nil
+}
+
+func runStagingResourceTrial(ctx context.Context, report *stagingReductionReport, baseline preparedStagingCase,
+	runner, out string, started time.Time,
+) error {
+	trial, fixture, evidence, err := deriveStagingResourceTrial(baseline, report.SourceSHA256, report.Retained["baseline"].Resources)
+	if err != nil {
+		return err
+	}
+
 	path := filepath.Join(out, "baseline-resource-trial.json")
 	if err := filestate.Write(path, fixture); err != nil {
 		return err
@@ -288,12 +311,7 @@ func runStagingResourceTrial(ctx context.Context, report *stagingReductionReport
 	if err != nil {
 		return err
 	}
-	evidence := &stagingResourceTrial{
-		Outcome: "incomplete", FixtureSHA256: SHA256(wire), RemovedResourceID: removed.Reference.ID,
-		DeclaredResources:     page.Snapshot.TotalItems,
-		DeclaredCatalogSHA256: page.Snapshot.Reference.SHA256,
-		Reason:                "Removing the resource leaves the original count and catalog digest claiming the complete snapshot.",
-	}
+	evidence.FixtureSHA256 = SHA256(wire)
 	report.BaselineResourceTrial = evidence
 	caseReport := stagingCaseReport{stagingReport: newStagingReport(trial.Traversal, microcksfixture.Image, evidence.FixtureSHA256, started)}
 	caseReport.ReplayProtocol = stagingHTTP
@@ -316,7 +334,7 @@ func runStagingResourceTrial(ctx context.Context, report *stagingReductionReport
 	}
 	evidence.Outcome, evidence.Stage = "rejected", "complete"
 	evidence.RunnerExitCode, evidence.RunnerMessage = 1, stagingReaderUnverifiedMessage
-	evidence.ServedResources = page.Snapshot.TotalItems - 1
+	evidence.ServedResources = evidence.DeclaredResources - 1
 	return nil
 }
 
