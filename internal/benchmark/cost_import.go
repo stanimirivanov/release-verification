@@ -89,6 +89,9 @@ type costImport struct {
 const overheadObservationIndex = -1
 
 func importCosts(a archive, export paidExport) (costImport, error) {
+	if a.PaidOverhead != nil {
+		return costImport{}, errors.New("paid cost import requires an archive without paid overhead; use the original M2 archive")
+	}
 	result := costImport{
 		Costs: observedCosts{Episode: export.Episode, Source: export.Source, WorkerClass: export.WorkerClass,
 			Setup: map[string]*int64{}, Selectors: map[string]*int64{}},
@@ -164,6 +167,9 @@ func importCosts(a archive, export paidExport) (costImport, error) {
 		return costImport{}, err
 	}
 	if _, _, err := tallyPaidControl(result.Archive, result.Costs, slices.Sorted(maps.Keys(result.Costs.Setup))); err != nil {
+		return costImport{}, err
+	}
+	if err := recordPaidOverhead(&result.Archive, result.Costs); err != nil {
 		return costImport{}, err
 	}
 	return result, nil

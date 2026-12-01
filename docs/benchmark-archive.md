@@ -65,7 +65,7 @@ jq '.costs' cost-import.json > paid-costs.json
 jq '.gaps' cost-import.json
 ```
 
-The importer checks episode, workflow and worker class, rejects duplicate or unmatchable attribution, and leaves missing amounts visible in `gaps`. It retains the normalized export for reconciliation and the original M2 findings in the updated archive. Use the original costless M2 archive for any rerun. `archive-with-costs.json` is the input to the usual split process and `paid-costs.json` supplies the paid overhead in the [benchmark comparison](benchmark-comparison.md). Keep the original archive alongside those outputs. A qualification archive retains its pilot cohort and any incomplete control. A measured zero supplies cost evidence but yields no finite findings-per-paid-minute rate on its own.
+The importer checks episode, workflow and worker class, rejects duplicate or unmatchable attribution, and leaves missing amounts visible in `gaps`. It retains the normalized export for reconciliation and the original M2 findings in the updated archive. Missing setup or full-control selector costs disqualify a natural archive from the split. Missing ranking selector costs remain a gap for the comparison. Use the original costless M2 archive for any rerun. `archive-with-costs.json` is the input to the usual split process and `paid-costs.json` supplies the paid overhead in the [benchmark comparison](benchmark-comparison.md). Keep the original archive alongside those outputs. A qualification archive retains its pilot cohort and any incomplete control. A measured zero supplies cost evidence but yields no finite findings-per-paid-minute rate on its own.
 
 ## Freeze the split
 

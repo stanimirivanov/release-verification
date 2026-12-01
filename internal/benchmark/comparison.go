@@ -107,6 +107,21 @@ func beforeCutoff(recorded, cutoff time.Time) bool {
 	return !recorded.IsZero() && !recorded.After(cutoff)
 }
 
+func earliestHoldoutEnrollment(split splitManifest) time.Time {
+	var cutoff time.Time
+	for _, g := range split.Groups {
+		if g.Split != "holdout" {
+			continue
+		}
+		for _, e := range g.Episodes {
+			if cutoff.IsZero() || e.FeatureCutoff.Before(cutoff) {
+				cutoff = e.FeatureCutoff
+			}
+		}
+	}
+	return cutoff
+}
+
 type frozenComparison struct {
 	Version                int                 `json:"version"`
 	SplitSHA256            string              `json:"splitSHA256"`
@@ -189,6 +204,7 @@ func buildFreeze(input freezeInput) (frozenComparison, error) {
 		}
 		workers[e.Cohort], policies[e.ID] = p.WorkerClass, p
 	}
+	cutoff := earliestHoldoutEnrollment(input.Split)
 	paid := map[string]paidControl{}
 	controlCosts := map[string][]int64{}
 	for _, source := range input.Calibration {
@@ -196,6 +212,9 @@ func buildFreeze(input freezeInput) (frozenComparison, error) {
 		p, havePolicy := policies[source.Episode]
 		if _, duplicate := paid[source.Episode]; duplicate || !ok || !havePolicy || e.split != "calibration" {
 			return frozenComparison{}, fmt.Errorf("unexpected or duplicate calibration costs for %q", source.Episode)
+		}
+		if input.Split.HoldoutSealed && !cutoff.IsZero() && !e.CompletedAt.Before(cutoff) {
+			return frozenComparison{}, fmt.Errorf("calibration episode %q must complete before the earliest holdout enrollment (%s)", e.ID, cutoff.Format(time.RFC3339Nano))
 		}
 		cost, err := prepareCosts(p, archives[e.ID], source)
 		if err != nil {

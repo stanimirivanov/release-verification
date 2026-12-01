@@ -28,8 +28,8 @@ func TestBenchmarkIntakeRebuildsConsecutiveTwoPairBatch(t *testing.T) {
 	perfeng := intakeFixture(t, intakePerfeng, intakeArgus, 1, 21, "prospective", false)
 	microcks := intakeFixture(t, intakeMicrocks, intakeRV, 1, 22, "historical", false)
 	input := map[string]any{"evidenceKind": "synthetic", "streams": []any{
-		intakeStream(intakePerfeng, intakeArgus, perfeng),
-		intakeStream(intakeMicrocks, intakeRV, microcks),
+		intakeStream(t, intakePerfeng, intakeArgus, perfeng),
+		intakeStream(t, intakeMicrocks, intakeRV, microcks),
 	}}
 	var first, second json.RawMessage
 	if err := runBenchmark(t, "intake", input, &first); err != nil {
@@ -81,11 +81,95 @@ func TestBenchmarkIntakeRebuildsConsecutiveTwoPairBatch(t *testing.T) {
 	}
 }
 
-func intakeStream(provider, consumer string, rows ...map[string]any) map[string]any {
+func intakeStream(t *testing.T, provider, consumer string, rows ...map[string]any) map[string]any {
+	t.Helper()
+	if rows == nil {
+		rows = []map[string]any{}
+	}
+	source, ledger, err := fixtureClosedLedger(provider, consumer, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return map[string]any{
-		"provider": provider, "consumer": consumer, "source": intakeReference, "ciPolicy": intakeReference,
+		"provider": provider, "consumer": consumer, "source": source, "sourceLedger": ledger, "ciPolicy": intakeReference,
 		"workflow": fixtureCostWorkflow, "workerClass": fixtureWorkerClass,
 		"firstSequence": 1, "throughSequence": len(rows), "revisions": rows,
+	}
+}
+
+func fixtureClosedLedger(provider, consumer string, rows []map[string]any) (string, []byte, error) {
+	closed := make([]map[string]any, len(rows))
+	for i, row := range rows {
+		closed[i] = map[string]any{}
+		for _, key := range []string{"sequence", "pullRequest", "base", "observedAt", "event", "mode", "eligibility", "buildReceipt", "linkedPullRequests"} {
+			if value, ok := row[key]; ok {
+				closed[i][key] = value
+			}
+		}
+		if row["eligibility"] == "excluded" {
+			closed[i]["reason"] = row["reason"]
+		}
+		if enrollment, ok := row["enrollment"].(map[string]any); ok {
+			if linked := enrollment["lineage"].(map[string]any)["linkedPullRequests"]; linked != nil {
+				closed[i]["linkedPullRequests"] = linked
+			}
+		}
+	}
+	slices.SortFunc(closed, func(a, b map[string]any) int { return a["sequence"].(int) - b["sequence"].(int) })
+	ledger, err := json.Marshal(map[string]any{"provider": provider, "consumer": consumer,
+		"ciPolicy": intakeReference, "firstSequence": 1, "throughSequence": len(rows), "revisions": closed})
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(ledger)), ledger, err
+}
+
+func TestBenchmarkIntakeBindsEnrollmentToIndependentlyClosedLedger(t *testing.T) {
+	for _, mutation := range []struct {
+		name, reason string
+		change       func(*testing.T, map[string]any)
+	}{
+		{"missing ledger", "source ledger bytes", func(_ *testing.T, stream map[string]any) { delete(stream, "sourceLedger") }},
+		{"rewritten source bytes", "source ledger bytes", func(_ *testing.T, stream map[string]any) {
+			stream["sourceLedger"] = append(stream["sourceLedger"].([]byte), '\n')
+		}},
+		{"shortened range", "source ledger scope", func(_ *testing.T, stream map[string]any) {
+			stream["throughSequence"] = 1
+			stream["revisions"] = stream["revisions"].([]map[string]any)[:1]
+		}},
+		{"changed policy", "source ledger scope", func(_ *testing.T, stream map[string]any) { stream["ciPolicy"] = fixtureCostSource }},
+		{"replaced revision in an ordinal", "sequence 1 does not match the source ledger", func(_ *testing.T, stream map[string]any) {
+			rows := stream["revisions"].([]map[string]any)
+			rows[0]["pullRequest"], rows[0]["enrollment"] = rows[1]["pullRequest"], rows[1]["enrollment"]
+		}},
+		{"outcome-selected eligibility", "sequence 1 does not match the source ledger", func(_ *testing.T, stream map[string]any) {
+			row := stream["revisions"].([]map[string]any)[0]
+			row["eligibility"], row["reason"] = "excluded", "exclude after inspecting the control"
+			delete(row, "enrollment")
+		}},
+		{"out-of-order source", "sequence 1 does not match the source ledger", func(t *testing.T, stream map[string]any) {
+			var ledger map[string]any
+			if err := json.Unmarshal(stream["sourceLedger"].([]byte), &ledger); err != nil {
+				t.Fatal(err)
+			}
+			slices.Reverse(ledger["revisions"].([]any))
+			bytes, err := json.Marshal(ledger)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stream["sourceLedger"], stream["source"] = bytes, fmt.Sprintf("sha256:%x", sha256.Sum256(bytes))
+		}},
+	} {
+		t.Run(mutation.name, func(t *testing.T) {
+			stream := intakeStream(t, intakePerfeng, intakeArgus,
+				intakeFixture(t, intakePerfeng, intakeArgus, 1, 21, "historical", false),
+				intakeFixture(t, intakePerfeng, intakeArgus, 2, 22, "historical", false))
+			mutation.change(t, stream)
+			input := map[string]any{"evidenceKind": "synthetic", "streams": []any{stream}}
+			if err := runBenchmark(t, "intake", input, new(json.RawMessage)); err == nil || !strings.Contains(err.Error(), mutation.reason) {
+				t.Fatalf("unbound ledger accepted or incorrect validation error: %v", err)
+			}
+		})
+	}
+	if err := runBenchmark(t, "intake", map[string]any{"evidenceKind": "synthetic", "streams": []any{intakeStream(t, intakePerfeng, intakeArgus)}}, new(json.RawMessage)); err != nil {
+		t.Fatalf("empty observed window rejected: %v", err)
 	}
 }
 
@@ -164,7 +248,7 @@ func TestBenchmarkIntakeExcludesIncompletePaidOverhead(t *testing.T) {
 	export["records"] = slices.DeleteFunc(slices.Clone(records), func(record map[string]any) bool {
 		return record["selector"] == "full-control" || record["selector"] == "argus"
 	})
-	input := map[string]any{"evidenceKind": "synthetic", "streams": []any{intakeStream(intakePerfeng, intakeArgus, row)}}
+	input := map[string]any{"evidenceKind": "synthetic", "streams": []any{intakeStream(t, intakePerfeng, intakeArgus, row)}}
 	var result struct {
 		Episodes []struct {
 			ID                   string
@@ -223,7 +307,7 @@ func TestBenchmarkIntakeKeepsMissingEnrollmentWithKnownLineage(t *testing.T) {
 	delete(revert, "enrollment")
 	revert["reason"] = "original owner approval unavailable"
 	revert["linkedPullRequests"] = []any{map[string]any{"provider": intakePerfeng, "number": 21}}
-	stream := intakeStream(intakePerfeng, intakeArgus, revert, first)
+	stream := intakeStream(t, intakePerfeng, intakeArgus, revert, first)
 	input := map[string]any{"evidenceKind": "synthetic", "streams": []any{stream}}
 
 	var result struct {
@@ -257,6 +341,167 @@ func TestBenchmarkIntakeKeepsMissingEnrollmentWithKnownLineage(t *testing.T) {
 	}
 }
 
+func TestBenchmarkIntakeKeepsLinksThroughPolicyExcludedRevision(t *testing.T) {
+	first := intakeFixture(t, intakePerfeng, intakeArgus, 1, 21, "prospective", true)
+	second := intakeFixture(t, intakePerfeng, intakeArgus, 2, 22, "prospective", true)
+	bridge := intakeFixture(t, intakePerfeng, intakeArgus, 3, 23, "prospective", false)
+	delete(bridge, "enrollment")
+	bridge["eligibility"], bridge["reason"] = "excluded", "CI policy excludes this revision"
+	bridge["linkedPullRequests"] = []any{
+		map[string]any{"provider": intakePerfeng, "number": 21},
+		map[string]any{"provider": intakePerfeng, "number": 22},
+	}
+	var result struct {
+		Episodes []struct{ Archive json.RawMessage }
+		Split    struct {
+			Unarchived json.RawMessage
+			Groups     []struct {
+				ID, Split       string
+				UnarchivedCount int
+				Episodes        []json.RawMessage
+			}
+		}
+		Census struct{ CompleteHoldoutGroups int }
+	}
+	if err := runBenchmark(t, "intake", map[string]any{"evidenceKind": "synthetic", "streams": []any{
+		intakeStream(t, intakePerfeng, intakeArgus, first, second, bridge),
+	}}, &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Split.Groups) != 1 || result.Census.CompleteHoldoutGroups != 1 {
+		t.Fatalf("policy-excluded bridge split the archived revisions: %+v", result.Split.Groups)
+	}
+	group := result.Split.Groups[0]
+	if group.ID != intakePerfeng+"#21" || group.Split != "holdout" || len(group.Episodes) != 2 || group.UnarchivedCount != 0 {
+		t.Fatalf("bridge contributed to the eligible count: %+v", group)
+	}
+	var standalone map[string]any
+	if err := runBenchmark(t, "split", map[string]any{"episodes": []json.RawMessage{result.Episodes[0].Archive, result.Episodes[1].Archive},
+		"unarchived": result.Split.Unarchived, "sealHoldout": true}, &standalone); err != nil {
+		t.Fatal(err)
+	}
+	if groups := standalone["groups"].([]any); len(groups) != 1 || groups[0].(map[string]any)["split"] != "holdout" {
+		t.Fatalf("standalone split lost the excluded lineage bridge: %+v", standalone)
+	}
+}
+
+func TestBenchmarkIntakeKeepsOriginalEnrollmentForSameBuildPair(t *testing.T) {
+	first := intakeFixture(t, intakePerfeng, intakeArgus, 1, 21, "prospective", true)
+	second := intakeFixture(t, intakePerfeng, intakeArgus, 2, 21, "prospective", false)
+	newEnrollment := second["enrollment"].(map[string]any)
+	originalSnapshot := newEnrollment["snapshot"].(registration.Population)
+	receipt := originalSnapshot.Obligations[0].Receipt
+	receipt.Revision = strings.Repeat("f", 64)
+	dir := t.TempDir()
+	writeJSON(t, filepath.Join(dir, "index.json"), map[string]any{"version": 2, "publications": [][]registration.Receipt{{receipt}}})
+	snapshot, err := registration.Pin(dir, intakePerfeng, originalSnapshot.Target, originalSnapshot.PR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newEnrollment["snapshot"] = snapshot
+	newEnrollment["eligible"].([]map[string]any)[0]["registrationIdentity"] = receipt.Identity()
+	var result struct {
+		Episodes []struct{ Archive importedArchive }
+	}
+	input := map[string]any{"evidenceKind": "synthetic", "streams": []any{intakeStream(t, intakePerfeng, intakeArgus, first, second)}}
+	if err := runBenchmark(t, "intake", input, &result); err == nil || !strings.Contains(err.Error(), "duplicate enrollment for PR/build tuple") {
+		t.Fatalf("same builds were re-enrolled against a different snapshot: %v", err)
+	}
+
+	newEnrollment["candidateSHA256"] = strings.Repeat("1", 64)
+	second["buildReceipt"] = "sha256:" + strings.Repeat("1", 64)
+	input["streams"] = []any{intakeStream(t, intakePerfeng, intakeArgus, first, second)}
+	if err := runBenchmark(t, "intake", input, &result); err != nil || len(result.Episodes) != 2 {
+		t.Fatalf("rebuilt candidate was rejected: %v, %+v", err, result)
+	}
+	if report := result.Episodes[0].Archive.Checks[0].Report; report == nil || len(report.Attempts) != 4 {
+		t.Fatalf("original enrollment lost its repeated paired attempts: %+v", report)
+	}
+}
+
+func TestBenchmarkIntakeSeparatesScorecardTelemetryCoverage(t *testing.T) {
+	perfeng := []map[string]any{
+		intakeFixture(t, intakePerfeng, intakeArgus, 1, 21, "prospective", true),
+		intakeFixture(t, intakePerfeng, intakeArgus, 2, 23, "prospective", true),
+		intakeFixture(t, intakePerfeng, intakeArgus, 3, 25, "prospective", true),
+		intakeFixture(t, intakePerfeng, intakeArgus, 4, 26, "prospective", true),
+	}
+	microcks := []map[string]any{
+		intakeFixture(t, intakeMicrocks, intakeRV, 1, 22, "prospective", true),
+		intakeFixture(t, intakeMicrocks, intakeRV, 2, 24, "prospective", true),
+		intakeFixture(t, intakeMicrocks, intakeRV, 3, 27, "prospective", true),
+	}
+	perfeng[2]["enrollment"].(map[string]any)["lineage"].(map[string]any)["linkedPullRequests"] = []any{
+		map[string]any{"provider": intakeMicrocks, "number": 27},
+	}
+	removeSelector := func(row map[string]any, selector string) {
+		export := row["paidExport"].(map[string]any)
+		export["records"] = slices.DeleteFunc(export["records"].([]map[string]any), func(record map[string]any) bool {
+			return record["selector"] == selector
+		})
+	}
+	removeSelector(perfeng[2], "argus")
+	removeSelector(microcks[1], "shape-sampling")
+	perfeng[3]["workerClass"] = "fixture-alternate"
+	perfeng[3]["paidExport"].(map[string]any)["workerClass"] = "fixture-alternate"
+	perfengPair, microcksPair := intakePerfeng+" → "+intakeArgus, intakeMicrocks+" → "+intakeRV
+	reviews := []map[string]string{{"pair": perfengPair, "source": intakeReference}, {"pair": microcksPair, "source": fixtureCostSource}}
+	input := map[string]any{"evidenceKind": "synthetic", "independentPairs": reviews, "streams": []any{
+		intakeStream(t, intakePerfeng, intakeArgus, perfeng...), intakeStream(t, intakeMicrocks, intakeRV, microcks...),
+	}}
+	type coverage struct {
+		CompleteHoldoutGroups, ConfirmedHoldoutGroups, ReviewedPairGap int
+		IndependentPairs                                               []map[string]string
+	}
+	var result struct {
+		Census            coverage
+		ScorecardCoverage struct {
+			coverage
+			CalibrationCostGaps, HoldoutCostGaps []struct {
+				Episode, Group string
+				CostGaps       []string
+			}
+			LateCalibration, ScheduledWorkerClasses, Blockers []string
+		}
+		FreezeEvidence json.RawMessage
+	}
+	if err := runBenchmark(t, "intake", input, &result); err != nil {
+		t.Fatal(err)
+	}
+	if c := result.Census; c.CompleteHoldoutGroups != 2 || c.ConfirmedHoldoutGroups != 2 || len(c.IndependentPairs) != 2 {
+		t.Fatalf("selector gaps changed the full-control census: %+v", c)
+	}
+	got := result.ScorecardCoverage
+	if got.CompleteHoldoutGroups != 1 || got.ConfirmedHoldoutGroups != 1 || got.ReviewedPairGap != 1 ||
+		!reflect.DeepEqual(got.IndependentPairs, reviews[:1]) {
+		t.Fatalf("incomplete linked group contributed to scorecard coverage: %+v", got)
+	}
+	if len(got.CalibrationCostGaps) != 1 || got.CalibrationCostGaps[0].Group != intakeMicrocks+"#24" ||
+		!slices.Equal(got.CalibrationCostGaps[0].CostGaps, []string{`paid cost missing for selector "shape-sampling"`}) ||
+		len(got.HoldoutCostGaps) != 1 || !slices.Equal(got.HoldoutCostGaps[0].CostGaps, []string{`paid cost missing for selector "argus"`}) {
+		t.Fatalf("private coverage lost ranking telemetry gaps: %+v", got)
+	}
+	if !slices.Equal(got.ScheduledWorkerClasses, []string{"fixture-alternate", fixtureWorkerClass}) ||
+		!slices.Contains(got.Blockers, "mixed worker classes across scheduled episodes") ||
+		!slices.Contains(got.Blockers, "missing calibration ranking telemetry") {
+		t.Fatalf("private coverage lost freeze blockers: %+v", got)
+	}
+	if strings.Contains(string(result.FreezeEvidence), "scorecardCoverage") || strings.Contains(string(result.FreezeEvidence), "holdoutCostGaps") {
+		t.Fatal("holdout scorecard coverage leaked into freeze evidence")
+	}
+	// This matches the earlier enrollment in the linked holdout group, even
+	// though the group's final enrollment comes after the other holdout group.
+	microcks[1]["enrollment"].(map[string]any)["completedAt"] = "2026-01-25T00:00:00Z"
+	if err := runBenchmark(t, "intake", input, &result); err != nil {
+		t.Fatal(err)
+	}
+	got = result.ScorecardCoverage
+	if len(got.CalibrationCostGaps) != 1 || !slices.Equal(got.LateCalibration, []string{got.CalibrationCostGaps[0].Episode}) ||
+		!slices.Contains(got.Blockers, "calibration completed at or after the earliest holdout enrollment") {
+		t.Fatalf("late calibration escaped the cutoff for the first linked holdout enrollment: %+v", got)
+	}
+}
+
 func TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels(t *testing.T) {
 	var perfeng, microcks []map[string]any
 	for i := 1; i <= 3; i++ {
@@ -267,7 +512,7 @@ func TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels(t *testing.T
 	pair := intakePerfeng + " → " + intakeArgus
 	reviews := []map[string]string{{"pair": pair, "source": intakeReference}}
 	input := map[string]any{"evidenceKind": "synthetic", "independentPairs": reviews, "streams": []any{
-		intakeStream(intakePerfeng, intakeArgus, perfeng...), intakeStream(intakeMicrocks, intakeRV, microcks...),
+		intakeStream(t, intakePerfeng, intakeArgus, perfeng...), intakeStream(t, intakeMicrocks, intakeRV, microcks...),
 	}}
 	var result struct {
 		Episodes []struct {

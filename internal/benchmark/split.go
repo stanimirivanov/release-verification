@@ -47,11 +47,12 @@ func (s *splitManifest) sealHoldout() {
 }
 
 type unarchivedRevision struct {
-	PR         pullRequest   `json:"pullRequest"`
-	Head       string        `json:"head"`
-	Base       string        `json:"base"`
-	ObservedAt time.Time     `json:"observedAt"`
-	Linked     []pullRequest `json:"linkedPullRequests,omitempty"`
+	PR             pullRequest   `json:"pullRequest"`
+	Head           string        `json:"head"`
+	Base           string        `json:"base"`
+	ObservedAt     time.Time     `json:"observedAt"`
+	Linked         []pullRequest `json:"linkedPullRequests,omitempty"`
+	PolicyExcluded bool          `json:"policyExcluded,omitempty"`
 }
 
 type group struct {
@@ -145,6 +146,9 @@ func buildSplit(archives []archive, pending []unarchivedRevision) (splitManifest
 		return g
 	}
 	for _, row := range pending {
+		if row.PolicyExcluded {
+			continue
+		}
 		g := ensureGroup(row.PR.key(), row.ObservedAt)
 		g.UnarchivedCount++
 	}
@@ -332,6 +336,10 @@ func holdoutCensus(frozen splitManifest, archives []archive, reviews []reviewedP
 	if !reflect.DeepEqual(frozen, reviewed) {
 		return census{}, errors.New("archives do not match the frozen split")
 	}
+	return summarizeHoldout(frozen.Groups, archives, reviews)
+}
+
+func summarizeHoldout(groups []group, archives []archive, reviews []reviewedPair) (census, error) {
 	byID := make(map[string]archive, len(archives))
 	for _, a := range archives {
 		byID[episodeID(a)] = a
@@ -339,7 +347,7 @@ func holdoutCensus(frozen splitManifest, archives []archive, reviews []reviewedP
 
 	var result census
 	pairs := map[string]bool{}
-	for _, g := range frozen.Groups {
+	for _, g := range groups {
 		if g.Split != "holdout" {
 			continue
 		}
@@ -367,6 +375,7 @@ func holdoutCensus(frozen splitManifest, archives []archive, reviews []reviewedP
 			heldoutReviews = append(heldoutReviews, review)
 		}
 	}
+	var err error
 	result.IndependentPairs, err = validateIndependentPairs(heldoutReviews, pairs)
 	if err != nil {
 		return census{}, err

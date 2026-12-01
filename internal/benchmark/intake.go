@@ -1,11 +1,14 @@
 package benchmark
 
 import (
+	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -39,23 +42,41 @@ func (s streamPin) pair() string { return s.Provider + " → " + s.Consumer }
 
 type intakeStream struct {
 	streamPin
-	Revisions []intakeRevision `json:"revisions"`
+	SourceLedger []byte           `json:"sourceLedger"`
+	Revisions    []intakeRevision `json:"revisions"`
+}
+
+type closedLedger struct {
+	Provider        string           `json:"provider"`
+	Consumer        string           `json:"consumer"`
+	CIPolicy        string           `json:"ciPolicy"`
+	FirstSequence   int              `json:"firstSequence"`
+	ThroughSequence int              `json:"throughSequence"`
+	Revisions       []ledgerRevision `json:"revisions"`
+}
+
+type revisionCoordinates struct {
+	Sequence     int                      `json:"sequence"`
+	PR           registration.PullRequest `json:"pullRequest"`
+	Base         string                   `json:"base"`
+	ObservedAt   time.Time                `json:"observedAt"`
+	Event        string                   `json:"event"`
+	Mode         string                   `json:"mode"`
+	Eligibility  string                   `json:"eligibility"`
+	BuildReceipt string                   `json:"buildReceipt,omitempty"`
+}
+
+type ledgerRevision struct {
+	revisionCoordinates
+	Reason string        `json:"reason,omitempty"`
+	Linked []pullRequest `json:"linkedPullRequests,omitempty"`
 }
 
 type revisionPin struct {
-	Sequence         int                      `json:"sequence"`
-	PR               registration.PullRequest `json:"pullRequest"`
-	Base             string                   `json:"base"`
-	ObservedAt       time.Time                `json:"observedAt"`
-	Event            string                   `json:"event"`
-	Mode             string                   `json:"mode"`
-	Eligibility      string                   `json:"eligibility"`
-	Reason           string                   `json:"reason,omitempty"`
-	EnrollmentReview string                   `json:"enrollmentReview,omitempty"`
-	BuildReceipt     string                   `json:"buildReceipt,omitempty"`
-	Linked           []pullRequest            `json:"linkedPullRequests,omitempty"`
-	Workflow         string                   `json:"workflow,omitempty"`
-	WorkerClass      string                   `json:"workerClass,omitempty"`
+	ledgerRevision
+	EnrollmentReview string `json:"enrollmentReview,omitempty"`
+	Workflow         string `json:"workflow,omitempty"`
+	WorkerClass      string `json:"workerClass,omitempty"`
 }
 
 type intakeRevision struct {
@@ -64,16 +85,38 @@ type intakeRevision struct {
 	PaidExport *paidExport     `json:"paidExport,omitempty"`
 }
 
+type enrollmentBuilds struct {
+	pr                  int
+	head, base          string
+	baseline, candidate string
+}
+
 type intakeResult struct {
-	Version          int             `json:"version"`
-	EvidenceKind     string          `json:"evidenceKind"`
-	Streams          []streamPin     `json:"streams"`
-	MissingStreams   []string        `json:"missingStreams"`
-	IndependentPairs []reviewedPair  `json:"independentPairs"`
-	Episodes         []intakeEpisode `json:"episodes"`
-	Split            splitManifest   `json:"split"`
-	Census           census          `json:"census"`
-	FreezeEvidence   freezeEvidence  `json:"freezeEvidence"`
+	Version           int               `json:"version"`
+	EvidenceKind      string            `json:"evidenceKind"`
+	Streams           []streamPin       `json:"streams"`
+	MissingStreams    []string          `json:"missingStreams"`
+	IndependentPairs  []reviewedPair    `json:"independentPairs"`
+	Episodes          []intakeEpisode   `json:"episodes"`
+	Split             splitManifest     `json:"split"`
+	Census            census            `json:"census"`
+	ScorecardCoverage scorecardCoverage `json:"scorecardCoverage"`
+	FreezeEvidence    freezeEvidence    `json:"freezeEvidence"`
+}
+
+type scorecardCoverage struct {
+	census
+	CalibrationCostGaps    []episodeCostGaps `json:"calibrationCostGaps"`
+	HoldoutCostGaps        []episodeCostGaps `json:"holdoutCostGaps"`
+	LateCalibration        []string          `json:"lateCalibration"`
+	ScheduledWorkerClasses []string          `json:"scheduledWorkerClasses"`
+	Blockers               []string          `json:"blockers"`
+}
+
+type episodeCostGaps struct {
+	Episode  string   `json:"episode"`
+	Group    string   `json:"group"`
+	CostGaps []string `json:"costGaps"`
 }
 
 type freezeEvidence struct {
@@ -150,6 +193,7 @@ func collectIntake(input intakeInput) (intakeResult, error) {
 		}
 		seenProviders[stream.Provider] = true
 		result.Streams = append(result.Streams, stream.streamPin)
+		seenBuilds := map[enrollmentBuilds]int{}
 		for _, revision := range stream.Revisions {
 			row, err := reconcileIntakeEpisode(stream.streamPin, revision)
 			if err != nil {
@@ -157,10 +201,16 @@ func collectIntake(input intakeInput) (intakeResult, error) {
 			}
 			result.Episodes = append(result.Episodes, row)
 			if row.Archive != nil {
+				a := row.Archive
+				builds := enrollmentBuilds{a.PR.Number, a.PR.Head, a.Base, a.BaselineSHA, a.CandidateSHA}
+				if first, duplicate := seenBuilds[builds]; duplicate {
+					return result, fmt.Errorf("intake pair %q sequence %d: duplicate enrollment for PR/build tuple first recorded at sequence %d", stream.pair(), row.Sequence, first)
+				}
+				seenBuilds[builds] = row.Sequence
 				archives = append(archives, *row.Archive)
-			} else if row.Eligibility == "eligible" {
+			} else if row.Eligibility == "eligible" || len(row.Linked) != 0 {
 				pending = append(pending, unarchivedRevision{PR: pullRequest{Provider: stream.Provider, Number: row.PR.Number}, Head: row.PR.Head,
-					Base: row.Base, ObservedAt: row.ObservedAt, Linked: row.Linked})
+					Base: row.Base, ObservedAt: row.ObservedAt, Linked: row.Linked, PolicyExcluded: row.Eligibility == "excluded"})
 			}
 		}
 	}
@@ -176,23 +226,81 @@ func collectIntake(input intakeInput) (intakeResult, error) {
 		return result, err
 	}
 	result.Split.sealHoldout()
-	result.Census, err = holdoutCensus(result.Split, archives, result.IndependentPairs)
+	result.Census, err = summarizeHoldout(result.Split.Groups, archives, result.IndependentPairs)
 	if err != nil {
 		return result, err
 	}
-	result.FreezeEvidence = projectFreezeEvidence(input.EvidenceKind, result.Split, result.Episodes)
-	return result, nil
-}
-
-func projectFreezeEvidence(evidenceKind string, split splitManifest, rows []intakeEpisode) freezeEvidence {
-	result := freezeEvidence{EvidenceKind: evidenceKind, Split: split, Archives: []archive{},
-		CalibrationCosts: []observedCosts{}, PolicyEnrollments: []policyEnrollment{}}
-	byID := make(map[string]intakeEpisode, len(rows))
-	for _, row := range rows {
+	byID := make(map[string]intakeEpisode, len(archives))
+	for _, row := range result.Episodes {
 		if row.Archive != nil {
 			byID[row.ID] = row
 		}
 	}
+	result.ScorecardCoverage, err = measureScorecardCoverage(result.Split, byID, archives, result.IndependentPairs)
+	if err != nil {
+		return result, err
+	}
+	result.FreezeEvidence = projectFreezeEvidence(input.EvidenceKind, result.Split, byID)
+	return result, nil
+}
+
+func measureScorecardCoverage(split splitManifest, byID map[string]intakeEpisode, archives []archive, reviews []reviewedPair) (scorecardCoverage, error) {
+	result := scorecardCoverage{CalibrationCostGaps: []episodeCostGaps{}, HoldoutCostGaps: []episodeCostGaps{},
+		LateCalibration: []string{}, Blockers: []string{}}
+	var completeGroups []group
+	var calibrations int
+	workers := map[string]bool{}
+	cutoff := earliestHoldoutEnrollment(split)
+	for _, g := range split.Groups {
+		if g.Split != "calibration" && g.Split != "holdout" {
+			continue
+		}
+		complete := true
+		for _, e := range g.Episodes {
+			row := byID[e.ID]
+			workers[row.PaidCosts.WorkerClass] = true
+			gaps := episodeCostGaps{Episode: e.ID, Group: g.ID, CostGaps: row.CostGaps}
+			if g.Split == "calibration" {
+				calibrations++
+				if !cutoff.IsZero() && !e.CompletedAt.Before(cutoff) {
+					result.LateCalibration = append(result.LateCalibration, e.ID)
+				}
+				if len(gaps.CostGaps) != 0 {
+					result.CalibrationCostGaps = append(result.CalibrationCostGaps, gaps)
+				}
+			} else if len(gaps.CostGaps) != 0 {
+				complete = false
+				result.HoldoutCostGaps = append(result.HoldoutCostGaps, gaps)
+			}
+		}
+		if g.Split == "holdout" && complete {
+			completeGroups = append(completeGroups, g)
+		}
+	}
+	result.ScheduledWorkerClasses = slices.Sorted(maps.Keys(workers))
+	if calibrations == 0 {
+		result.Blockers = append(result.Blockers, "no calibration controls in the split")
+	}
+	if len(result.CalibrationCostGaps) != 0 {
+		result.Blockers = append(result.Blockers, "missing calibration ranking telemetry")
+	}
+	if len(result.LateCalibration) != 0 {
+		result.Blockers = append(result.Blockers, "calibration completed at or after the earliest holdout enrollment")
+	}
+	if len(workers) > 1 {
+		result.Blockers = append(result.Blockers, "mixed worker classes across scheduled episodes")
+	}
+	if len(result.HoldoutCostGaps) != 0 {
+		result.Blockers = append(result.Blockers, "missing holdout ranking telemetry")
+	}
+	var err error
+	result.census, err = summarizeHoldout(completeGroups, archives, reviews)
+	return result, err
+}
+
+func projectFreezeEvidence(evidenceKind string, split splitManifest, byID map[string]intakeEpisode) freezeEvidence {
+	result := freezeEvidence{EvidenceKind: evidenceKind, Split: split, Archives: []archive{},
+		CalibrationCosts: []observedCosts{}, PolicyEnrollments: []policyEnrollment{}}
 	for _, group := range split.Groups {
 		for _, entry := range group.Episodes {
 			row := byID[entry.ID]
@@ -222,6 +330,18 @@ func (s intakeStream) validate() error {
 		len(s.Revisions) != s.ThroughSequence-s.FirstSequence+1 || s.Revisions == nil {
 		return errors.New("revision ledger must cover the entire consecutive sequence range")
 	}
+	if s.Source != fmt.Sprintf("sha256:%x", sha256.Sum256(s.SourceLedger)) || len(s.SourceLedger) == 0 {
+		return errors.New("source ledger bytes must match the retained source digest")
+	}
+	var closed closedLedger
+	if err := decode(bytes.NewReader(s.SourceLedger), &closed); err != nil {
+		return fmt.Errorf("decode closed source ledger: %w", err)
+	}
+	if closed.Provider != s.Provider || closed.Consumer != s.Consumer || closed.CIPolicy != s.CIPolicy ||
+		closed.FirstSequence != s.FirstSequence || closed.ThroughSequence != s.ThroughSequence ||
+		closed.Revisions == nil || len(closed.Revisions) != len(s.Revisions) {
+		return errors.New("source ledger scope must match the pair, CI policy and consecutive sequence range")
+	}
 	slices.SortFunc(s.Revisions, func(a, b intakeRevision) int { return cmp.Compare(a.Sequence, b.Sequence) })
 	var observed time.Time
 	for i, revision := range s.Revisions {
@@ -232,8 +352,24 @@ func (s intakeStream) validate() error {
 			return errors.New("revision ledger must follow the original observation times")
 		}
 		observed = revision.ObservedAt
+		if !matchesLedgerRevision(revision, closed.Revisions[i]) {
+			return fmt.Errorf("sequence %d does not match the source ledger", revision.Sequence)
+		}
 	}
 	return nil
+}
+
+func matchesLedgerRevision(revision intakeRevision, closed ledgerRevision) bool {
+	actual := revision.ledgerRevision
+	actual.ObservedAt, closed.ObservedAt = actual.ObservedAt.UTC(), closed.ObservedAt.UTC()
+	if actual.Eligibility == "eligible" {
+		// The reason for unavailable enrollment can change as evidence is recovered.
+		actual.Reason = ""
+	}
+	if revision.Enrollment != nil {
+		actual.Linked = revision.Enrollment.Lineage.Linked
+	}
+	return actual.revisionCoordinates == closed.revisionCoordinates && actual.Reason == closed.Reason && slices.Equal(actual.Linked, closed.Linked)
 }
 
 func evidenceDigest(ref string) bool {
@@ -299,9 +435,6 @@ func reconcileIntakeEpisode(stream streamPin, revision intakeRevision) (intakeEp
 		}
 		archived, row.PaidCosts, row.PaidExport, row.CostGaps = paid.Archive, &paid.Costs, &paid.Export, paid.Gaps
 		slices.Sort(row.CostGaps)
-		if err := recordPaidOverhead(&archived, paid.Costs); err != nil {
-			return row, err
-		}
 	}
 	pinned, err := reviewArchive(archived)
 	if err != nil {

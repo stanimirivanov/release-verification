@@ -10,11 +10,13 @@ Record one ledger row per observed base/head and trusted build pair. Keep the sa
 
 Use the CI policy in effect when the event occurred to determine eligibility. Record the event and decision at the original time. Enroll prospective revisions as their approved builds and frozen registration population become available. Import historical revisions only from the original trusted event, build, and timely enrollment records. If an applicable revision lacks its original enrollment, preserve it as eligible with the specific evidence gap. Keep prior qualification and seeded fault runs as pilot and seeded evidence when they have an archive. An existing pilot replay provides evidence for that cohort.
 
-Keep the raw source export, policy approval, original provider event, build receipts, signed registration and publication receipts, discovery snapshot, eligibility review, original frozen enrollment, reports, and CI cost receipt in the pair's authorized location. Retain a path or immutable artifact coordinate for each SHA-256 reference in a restricted evidence index. Verify referenced bytes on retrieval. This is the operator's provenance check. The intake command checks the digest format and reconciles the submitted records.
+Keep the raw source export, policy approval, original provider event, build receipts, signed registration and publication receipts, discovery snapshot, eligibility review, original frozen enrollment, reports, and CI cost receipt in the pair's authorized location. Have the ledger custodian retain the closed ledger and record its SHA-256 at an independently retained, owner-approved location before the intake operator opens the outcomes. For historical evidence, use the original retained source and eligibility decisions and document the closure's custody. Retain a path or immutable artifact coordinate for each SHA-256 reference in a restricted evidence index. Before intake, retrieve the closed ledger and its digest from the custodian and verify the referenced bytes. The command checks those bytes, the claimed window, and the decision on each revision against the supplied digest. Custodians and reviewers establish the authority, timing and completeness of the closure against the provider event history.
+
+Write each closed ledger as a JSON object with `provider`, `consumer`, `ciPolicy`, `firstSequence`, `throughSequence`, and `revisions` in ascending sequence order. Each revision has `sequence`, `pullRequest`, `base`, `observedAt`, `event`, `mode`, `eligibility`, the original `buildReceipt` when available, and any known `linkedPullRequests`. Include `reason` for policy exclusions. Use an empty `revisions` array for an empty observed window. Put the original archived lineage links in the closed ledger and retain the same links in the manifest enrollment. Add later approvals, missing enrollment explanations, workflow records, reports and paid exports in the manifest only.
 
 | Pair | Owner entry point |
 | --- | --- |
-| `stanimirivanov/perfeng-control-plane` → `stanimirivanov/argus` | Use the Perfeng CI event and exact catalog baseline and candidate build receipts with the protected Argus catalog registration and runner. The existing [Perfeng catalog qualification](benchmark-archive.md#perfeng--argus-qualification) documents the assertion, runner setup, and equivalent starting conditions, including optional and unavailable checks. Keep its known qualification in the pilot cohort. |
+| `stanimirivanov/perfeng-control-plane` → `stanimirivanov/argus` | Use the Perfeng CI event and exact catalog baseline and candidate build receipts with the original Argus-owner approved and signed catalog registration and authorized runner route. Record a gap when the signed registration or an authorized publisher or route is unavailable. The existing [Perfeng catalog qualification](benchmark-archive.md#perfeng--argus-qualification) documents the assertion, runner setup, and equivalent starting conditions, including optional and unavailable checks. Keep its known qualification in the pilot cohort. |
 | `microcks/microcks` → `stanimirivanov/release-verification` | Follow the [Microcks owner publication and live capture workflow](benchmark-archive.md#enroll-a-reviewed-microcks-episode). Retain the exact source event and upstream workflow and image receipts, approved executable, protected registration, and scenario from those builds. |
 
 Use the pair's approved target, registry store, and consumer-owned runner routes. Freeze the complete trusted discovery snapshot and owners' required, criticality, prerequisite, seed, environment, and scenario fields before control execution. Confirm the trusted discovery response and approved frozen snapshot match. For each eligible check, including optional checks, run the usual `rv live` paired route. The baseline and candidate use fresh, equivalent state. Keep the same private evidence directory across retries so the final report reconciles every attempt. Record trusted control completion when it is available. If a final report is missing, leave the check in the frozen eligibility population.
@@ -28,15 +30,18 @@ The intake manifest is one JSON object with `evidenceKind`, `streams`, and optio
 | Field | Retained input |
 | --- | --- |
 | Stream `provider`, `consumer` | Exact repository names from the table above. At most one stream per pair. |
-| Stream `source`, `ciPolicy` | `sha256:<lowercase hex>` references to the original closed ledger and the policy review or historical mapping of applicable policy revisions. |
+| Stream `source`, `ciPolicy` | `sha256:<lowercase hex>` references to the independently retained closed ledger and the policy review or historical mapping of applicable policy revisions. |
+| Stream `sourceLedger` | Base64 of the original closed ledger file, including its original whitespace. Keep the custodian's separately recorded `source`. |
 | Stream `workflow`, `workerClass` | Reviewed expected workflow at its exact revision and paid worker class. If these changed, add the approved `workflow` or `workerClass` on the individual revision. The export must match the applicable expected values. |
 | Stream `firstSequence`, `throughSequence`, `revisions` | Inclusive original ledger ordinals and one row at each ordinal. For an empty observed window, set `throughSequence` to `firstSequence - 1` and supply an empty array. |
 | Revision `sequence`, `pullRequest`, `base`, `observedAt`, `event` | Original ledger ordinal, standard M2 PR and base coordinates, original RFC 3339 observation time, and SHA-256 reference to the provider event. |
 | Revision `mode`, `eligibility`, `reason` | `prospective` or `historical`, and `eligible` or `excluded` under the reviewed CI policy. Include the specific reason when excluded or when the exact original enrollment is unavailable. |
 | Revision `buildReceipt`, `enrollmentReview`, `enrollment` | SHA-256 references to the trusted build receipt and owner eligibility approval, plus the original `rv benchmark archive` input including available live reports. Cost import uses the original input before paid costs were joined. Use the existing lineage cohort and linked PRs in archived enrollments. |
-| Revision `linkedPullRequests` | For an eligible revision whose frozen enrollment is unavailable, record known linked PRs as `{ "provider": "owner/repo", "number": 123 }`. The revision stays in its lineage and prevents that group from qualifying. |
+| Revision `linkedPullRequests` | For a revision without a frozen enrollment, record known linked PRs as `{ "provider": "owner/repo", "number": 123 }`. A missing eligible enrollment keeps the group from qualifying. Links from a policy-excluded revision still connect its lineage without adding a missing eligible enrollment. |
 | Revision `paidExport` | The normalized owner cost export accepted by `rv benchmark import-costs`, if available. |
 | Top-level `independentPairs` | Each entry has `pair` in the form `provider/repo → consumer/repo` and a SHA-256 `source` for the retained review of independent ownership. The private census counts a reviewed pair when it participates in a qualified holdout group. |
+
+For `jq` assembly, use `--rawfile ledger closed-ledger.json` and set `sourceLedger: ($ledger | @base64)` on the stream.
 
 Run from the restricted directory with the binary built from the reviewed Release Verification revision. Set `RV` to its absolute path. Keep file permissions restricted. Configure CI and shell logging to suppress live report contents, per-check findings, and actual meter values. Refer reviewers to the restricted store.
 
@@ -50,6 +55,7 @@ sha256sum intake-input.json intake-result.json > intake.sha256
 
 jq '.split' intake-result.json > split.json
 jq '.census' intake-result.json > private-census.json
+jq '.scorecardCoverage' intake-result.json > private-scorecard-coverage.json
 jq '.freezeEvidence' intake-result.json > freeze-evidence.json
 jq '{episodes: [.episodes[].archive | select(. != null)],
      unarchived: (.split.unarchived // []), sealHoldout: true}' intake-result.json |
@@ -61,7 +67,9 @@ jq '{episodes: [.episodes[].archive | select(. != null)],
 jq -e --slurpfile regenerated regenerated-census.json '. == $regenerated[0]' private-census.json >/dev/null
 ```
 
-Keep the original manifest and full private result together with the artifact index. Each inventory row retains its event, build and owner review references, enrollment and archive identities when available, archive, normalized cost export, observed paid costs, exclusions, and cost gaps. Inspect `missingStreams` and `split.unarchived` to assess collection coverage. The census reports progress toward 50 complete natural holdout PR groups, 20 with confirmed breaks, and two independently reviewed pairs. `pairGap` reflects which pairs are observed. `reviewedPairGap` reflects which held-out pairs have retained owner reviews. Keep both counts and episode findings inside the restricted location through freeze.
+Keep the original manifest and full private result together with the artifact index. Each inventory row retains its event, build and owner review references, enrollment and archive identities when available, archive, normalized cost export, observed paid costs, exclusions, and cost gaps. Inspect `missingStreams` and `split.unarchived` to assess collection coverage. The full-control census reports progress toward 50 complete natural holdout PR groups, 20 with confirmed breaks, and two independently reviewed pairs. `pairGap` reflects which pairs are observed. `reviewedPairGap` reflects which held-out pairs have retained owner reviews.
+
+`scorecardCoverage` counts holdout groups, confirmed-break groups, and independently reviewed pairs only when every episode in the group has all paid ranking telemetry. It reports `calibrationCostGaps`, `holdoutCostGaps`, `lateCalibration`, `scheduledWorkerClasses` and `blockers`. Scheduled episodes need a common worker class, and the retained policy evidence still needs review. Keep both summaries and episode findings in the restricted location through freeze. The held-out scorecard applies the existing advancement rule after replay.
 
 ## Freeze with the approved policy evidence
 
@@ -84,6 +92,6 @@ jq -e --slurpfile policy reviewed-policy-fields.json --slurpfile scheduler sched
 jq -cj '.' freeze.json | sha256sum > freeze.sha256
 ```
 
-The freeze command rejects holdout archives and holdout paid exports. Missing calibration telemetry must be resolved from attributable owner records to freeze a comparison. If a control, link, or review reference later changes, retain the updated intake result and rerun the dependent steps against the new pinned inputs.
+The freeze command rejects holdout archives and holdout paid exports. The common calibration must complete strictly before the earliest scheduled holdout enrollment. Resolve missing calibration telemetry from attributable owner records before freezing. When a control or review reference changes, retain the updated intake result and rerun the dependent steps against the new pinned inputs. Have the ledger custodian review and retain a corrected closure separately if source rows or lineage links need correction.
 
 After recording the freeze digest, authorize replay reviewers to open the matching holdout archives and paid exports in the restricted result. Use the split's holdout episode IDs to locate each inventory row. Use the exact split and the `census.independentPairs` references for the [held-out scorecard](benchmark-comparison.md#regenerate-the-held-out-scorecard). A natural batch with records for both pairs verifies intake. Scheduling remains governed by the existing selection policy pending qualified held-out evidence and its review.
