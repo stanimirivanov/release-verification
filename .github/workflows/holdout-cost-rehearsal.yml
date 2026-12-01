@@ -1,0 +1,65 @@
+name: M2 paired-control runner usage rehearsal
+on:
+  push:
+    branches: [evidence/issue-55-runner-usage]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    name: Perfeng and Argus paired controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build pinned provider and consumer programs
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/rv-holdout-proof"
+          mkdir -p "$proof"
+          fetch_revision() {
+            local repo=$1 revision=$2 destination=$3
+            git init -q "$destination"
+            git -C "$destination" fetch -q --depth=1 --no-tags "https://github.com/$repo.git" "$revision"
+            git -C "$destination" checkout -q --detach FETCH_HEAD
+            test "$(git -C "$destination" rev-parse HEAD)" = "$revision"
+          }
+          fetch_revision stanimirivanov/perfeng-control-plane 35a57a3793703be81f824900c199bdf4bb76e7e9 "$proof/baseline"
+          fetch_revision stanimirivanov/perfeng-control-plane 68b46a16f2d890424e837446344b57fb24900533 "$proof/candidate"
+          fetch_revision stanimirivanov/argus 2f472a18cb01a1287cff82c0d8abc01ee22c5f29 "$proof/argus"
+          fixture=internal/httpapi/catalog_pilot_test.go
+          git -C "$proof/baseline" fetch -q --depth=1 --no-tags https://github.com/stanimirivanov/perfeng-control-plane.git 9335d935ed4f4df264f47a3fccb200e294ad6716
+          git -C "$proof/baseline" show "FETCH_HEAD:$fixture" > "$proof/baseline/$fixture"
+          (cd "$proof/baseline" && GOTOOLCHAIN=go1.26.11 go test -c -trimpath -o "$proof/baseline.test" ./internal/httpapi)
+          (cd "$proof/candidate" && GOTOOLCHAIN=go1.26.11 go test -c -trimpath -o "$proof/candidate.test" ./internal/httpapi)
+          (cd "$proof/argus" && GOTOOLCHAIN=go1.26.11 go build -trimpath -o "$proof/reader" ./cmd/performance-catalog-pilot)
+          go build -trimpath -o "$proof/rv" ./cmd/rv
+      - name: Run selector discovery and live paired attempts with retries
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/rv-holdout-proof"
+          scripts/check-benchmark-archive.sh "$proof/rv" "$proof/argus/scripts/verify-perfeng-catalog-pilot.sh" \
+            "$proof/reader" "$proof/baseline.test" "$proof/candidate.test" \
+            "$proof/baseline/internal/contract/snapshot/examples/performance-catalog/pages.json" "$proof/control"
+      - name: Encrypt the control archive for the evidence custodian
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/rv-holdout-proof"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$proof/control/archive.json" \
+            -out "$proof/control.cms" .github/issue-55-rehearsal-cert.pem
+          jq -n --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg commit "$GITHUB_SHA" \
+            --arg sha "$(sha256sum "$proof/control/archive.json" | cut -d" " -f1)" \
+            '{run:$run,attempt:$attempt,commit:$commit,archiveSHA256:$sha}' > "$proof/identity.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: issue-55-runner-usage-rehearsal
+          path: |
+            ${{ runner.temp }}/rv-holdout-proof/control.cms
+            ${{ runner.temp }}/rv-holdout-proof/identity.json
+          retention-days: 30
+          if-no-files-found: error
