@@ -237,3 +237,52 @@ RV_STAGING_PROVIDER="$PERFENG_BASELINE" RV_STAGING_CANDIDATE="$PERFENG_CANDIDATE
   RV_STAGING_READER="$ARGUS_PILOT" RV_STAGING_SEED="$PERFENG_SEED" \
   python3 -B -m unittest discover -s scripts -p 'test_perf_staging_*.py' -v
 ```
+
+## Replay all four staging pagination traversals
+
+Keep both Perfeng providers stopped and wait until all four snapshots have
+expired. Use the exact Argus executable pinned in the capture metadata and a
+local Linux Docker daemon.
+
+```sh
+go run ./cmd/rv package-staging --comparison --capture evidence/staging-comparison \
+  --out evidence/staging-comparison-bundle.json
+sha256sum evidence/staging-comparison-bundle.json
+go run ./cmd/rv replay-staging --bundle evidence/staging-comparison-bundle.json \
+  --sha256 "$EXPECTED_BUNDLE_SHA256" --runner "$ARGUS_PILOT" \
+  --out evidence/staging-comparison-replay.json
+```
+
+Set `EXPECTED_BUNDLE_SHA256` to the recorded comparison bundle digest.
+The bundle binds each traversal's sanitized HAR, provider build, reader and
+assertion revisions, validation times, and full live observation digest. Each
+case imports into a fresh Microcks instance on its own internal Docker network.
+The baseline serves the initial request and both recorded continuations. The
+candidate serves the initial request and its one recorded continuation, and
+its response still claims three pages. Both controls serve only the initial
+request. The dispatcher rejects queries outside the case's exact request set.
+
+For a runner that advertises pagination in its `--staging-replay-endpoint`
+usage, the loopback relay admits only the next recorded request and forwards
+only the exact Microcks body. The report records `requestOrderBasis: "http"`.
+For the original Argus runner, replay selects `--staging-verify` and passes
+the exact verified Microcks bodies in the recorded order. For multi-page
+traversals this pinned runner requires the reader to consume every supplied
+exchange in that order. The report records `requestOrderBasis: "closed-transport"`
+for this earlier protocol.
+
+Successful verification requires all four cases to agree with their live
+observations and exact clocks, including Argus's rejection of the candidate
+without returning a partial catalog. The report records each request's method,
+path, query and response digest. Both multi-page simulations must reject an
+unknown cursor. A case import or replay error leaves that case incomplete
+while independent cases continue. The report retains the live finding
+`newly exposed failure` whether replay verifies it or leaves it incomplete.
+
+```sh
+RV_STAGING_COMPARISON="$PWD/evidence/staging-comparison" RV_STAGING_READER="$ARGUS_PILOT" \
+  go test -count=1 -v ./cmd/rv ./internal/replay -run '^TestStagingComparison'
+```
+
+Set `RV_STAGING_PROTOCOL=verified-microcks-body` when qualifying the original
+four-capture matrix with its original runner.

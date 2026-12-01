@@ -6,9 +6,11 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/stanimirivanov/release-verification/internal/filestate"
@@ -63,6 +65,10 @@ type requestMatch struct {
 	RawQuery string `json:"rawQuery"`
 }
 
+func (matching requestMatch) cursor() string {
+	return strings.TrimPrefix(matching.RawQuery, "cursor=")
+}
+
 type stagingBundle struct {
 	SchemaVersion int              `json:"schemaVersion"`
 	HAR           string           `json:"sanitizedHAR"`
@@ -79,7 +85,8 @@ type stagingExchange struct {
 
 func PackageStaging(args []string) error {
 	f := flag.NewFlagSet("package-staging", flag.ContinueOnError)
-	capture := f.String("capture", "", "sanitized single-page capture directory")
+	capture := f.String("capture", "", "sanitized capture directory")
+	comparison := f.Bool("comparison", false, "package the four-traversal pagination comparison")
 	out := f.String("out", "", "replay bundle path")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -87,34 +94,45 @@ func PackageStaging(args []string) error {
 	if f.NArg() != 0 || *capture == "" || *out == "" {
 		return errors.New("package-staging requires --capture and --out")
 	}
-	metadataPath := filepath.Join(*capture, "traversal.json")
-	harPath := filepath.Join(*capture, "catalog.har")
-	if err := distinctOutput(*out, metadataPath, harPath); err != nil {
+	if *comparison {
+		return packageStagingComparison(*capture, *out)
+	}
+	source, har, err := loadStagingCapture(*capture, *out)
+	if err != nil {
 		return err
+	}
+	bundle := stagingBundle{1, har, source, stagingMatch(), microcksfixture.Image}
+	if _, err := validateStagingBundle(bundle); err != nil {
+		return err
+	}
+	return filestate.Write(*out, bundle)
+}
+
+func loadStagingCapture(capture, out string) (stagingTraversal, string, error) {
+	metadataPath := filepath.Join(capture, "traversal.json")
+	harPath := filepath.Join(capture, "catalog.har")
+	var source stagingCaptureMetadata
+	if err := distinctOutput(out, metadataPath, harPath); err != nil {
+		return source.stagingTraversal, "", err
 	}
 	metadata, err := readInput(metadataPath, 16<<10)
 	if err != nil {
-		return errors.New("cannot read sanitized traversal metadata")
+		return source.stagingTraversal, "", errors.New("cannot read sanitized traversal metadata")
 	}
-	var source stagingCaptureMetadata
 	if decodeStaging(metadata, &source) != nil || source.ObservationSHA != "" {
-		return errors.New("invalid sanitized traversal metadata")
+		return source.stagingTraversal, "", errors.New("invalid sanitized traversal metadata")
 	}
 	if source.Observation != nil {
 		if source.Observation.Outcome != source.Outcome || source.Observation.Output == nil {
-			return errors.New("invalid live observation")
+			return source.stagingTraversal, "", errors.New("invalid live observation")
 		}
 		source.ObservationSHA = observationSHA(*source.Observation)
 	}
 	har, err := readInput(harPath, 128<<10)
 	if err != nil {
-		return errors.New("cannot read sanitized HAR")
+		return source.stagingTraversal, "", errors.New("cannot read sanitized HAR")
 	}
-	bundle := stagingBundle{1, string(har), source.stagingTraversal, stagingMatch(), microcksfixture.Image}
-	if _, err := validateStagingBundle(bundle); err != nil {
-		return err
-	}
-	return filestate.Write(*out, bundle)
+	return source.stagingTraversal, string(har), nil
 }
 
 func stagingMatch() requestMatch {
@@ -127,45 +145,84 @@ func validateStagingBundle(bundle stagingBundle) (stagingExchange, error) {
 	if bundle.SchemaVersion != 1 || bundle.Image != microcksfixture.Image || bundle.Matching != stagingMatch() {
 		return exchange, errors.New("invalid staging replay bundle or matching rule")
 	}
-	if traversal.SchemaVersion != 1 || traversal.Scenario != stagingScenario || traversal.Outcome != "passed" ||
-		!traversalID.MatchString(traversal.TraversalID) || !digest.MatchString(traversal.ProviderSHA) ||
-		!digest.MatchString(traversal.ReaderRevision) || traversal.Assertion != traversal.ReaderRevision ||
-		(traversal.ObservationSHA != "" && !digest.MatchString(traversal.ObservationSHA)) {
+	if !validStagingTraversal(traversal, stagingScenario, "passed") {
 		return exchange, errors.New("invalid staging traversal identity")
 	}
-	if SHA256([]byte(bundle.HAR)) != traversal.HARSHA256 {
-		return exchange, errors.New("sanitized HAR digest mismatch")
-	}
-	generated, errGenerated := replayTime(traversal.Snapshot.GeneratedAt)
-	expires, errExpires := replayTime(traversal.Snapshot.ValidUntil)
-	if errGenerated != nil || errExpires != nil || len(traversal.ValidationTimes) != 2 {
-		return exchange, errors.New("invalid staging clock evidence")
-	}
-	first, errFirst := replayTime(traversal.ValidationTimes[0])
-	last, errLast := replayTime(traversal.ValidationTimes[1])
-	if errFirst != nil || errLast != nil || first.Before(generated) || last.Before(first) || !last.Before(expires) {
-		return exchange, errors.New("invalid staging clock evidence")
-	}
-	exchange, err := importSanitizedHAR(bundle.HAR, bundle.Matching, first)
+	exchanges, expiry, err := validateStagingCapture(bundle.HAR, traversal, []requestMatch{bundle.Matching}, []string{reviewedSinglePageSHA})
 	if err != nil {
 		return exchange, err
 	}
+	exchange = exchanges[0]
+	exchange.expires = expiry
+	return exchange, nil
+}
+
+func validStagingTraversal(source stagingTraversal, scenario, outcome string) bool {
+	return source.SchemaVersion == 1 && source.Scenario == scenario && source.Outcome == outcome &&
+		traversalID.MatchString(source.TraversalID) && digest.MatchString(source.HARSHA256) &&
+		digest.MatchString(source.ProviderSHA) && digest.MatchString(source.ReaderRevision) && source.Assertion == source.ReaderRevision &&
+		(source.ObservationSHA == "" || digest.MatchString(source.ObservationSHA))
+}
+
+func validateStagingCapture(har string, source stagingTraversal, matches []requestMatch, reviewedPages []string) ([]stagingExchange, time.Time, error) {
+	if SHA256([]byte(har)) != source.HARSHA256 {
+		return nil, time.Time{}, errors.New("sanitized HAR digest mismatch")
+	}
+	window, err := validateStagingClocks(source)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	exchanges, err := importSanitizedHAR(har, matches, window)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	for i, exchange := range exchanges {
+		if err := validateStagingPage(exchange.body, source.Snapshot, reviewedPages[i]); err != nil {
+			return nil, time.Time{}, fmt.Errorf("page %d: %w", i+1, err)
+		}
+	}
+	return exchanges, window.expires, nil
+}
+
+type stagingClockWindow struct {
+	first, last, expires time.Time
+	freshnessChecked     bool
+}
+
+func validateStagingClocks(source stagingTraversal) (stagingClockWindow, error) {
+	generated, errGenerated := replayTime(source.Snapshot.GeneratedAt)
+	expires, errExpires := replayTime(source.Snapshot.ValidUntil)
+	wantClocks := 2
+	if source.Outcome == "failed" {
+		wantClocks = 1
+	}
+	if errGenerated != nil || errExpires != nil || len(source.ValidationTimes) != wantClocks {
+		return stagingClockWindow{}, errors.New("invalid staging clock evidence")
+	}
+	first, errFirst := replayTime(source.ValidationTimes[0])
+	last, errLast := replayTime(source.ValidationTimes[wantClocks-1])
+	if errFirst != nil || errLast != nil || first.Before(generated) || last.Before(first) || !last.Before(expires) {
+		return stagingClockWindow{}, errors.New("invalid staging clock evidence")
+	}
+	return stagingClockWindow{first, last, expires, wantClocks == 2}, nil
+}
+
+func validateStagingPage(bodyText string, recorded stagingSnapshot, reviewedSHA string) error {
 	var body map[string]any
-	if decodeStaging([]byte(exchange.body), &body) != nil {
-		return exchange, errors.New("invalid sanitized response JSON")
+	if decodeStaging([]byte(bodyText), &body) != nil {
+		return errors.New("invalid sanitized response JSON")
 	}
 	snapshot, ok := body["snapshot"].(map[string]any)
-	if !ok || snapshot["generatedAt"] != traversal.Snapshot.GeneratedAt || snapshot["validUntil"] != traversal.Snapshot.ValidUntil {
-		return exchange, errors.New("sanitized response and traversal snapshot times differ")
+	if !ok || snapshot["generatedAt"] != recorded.GeneratedAt || snapshot["validUntil"] != recorded.ValidUntil {
+		return errors.New("sanitized response and traversal snapshot times differ")
 	}
 	delete(snapshot, "generatedAt")
 	delete(snapshot, "validUntil")
 	canonical, err := json.Marshal(body)
-	if err != nil || SHA256(canonical) != reviewedSinglePageSHA {
-		return exchange, errors.New("sanitized response differs from the reviewed synthetic page")
+	if err != nil || SHA256(canonical) != reviewedSHA {
+		return errors.New("sanitized response differs from the reviewed synthetic page")
 	}
-	exchange.expires = expires
-	return exchange, nil
+	return nil
 }
 
 func replayTime(value string) (time.Time, error) {
@@ -187,9 +244,8 @@ func decodeStaging(data []byte, dst any) error {
 	return Decode(bytes.NewReader(data), dst)
 }
 
-// Read only the two variable fields from the one-exchange recorder envelope.
-// Rebuilding the supported envelope rejects extra fields at every HAR level.
-func importSanitizedHAR(data string, matching requestMatch, first time.Time) (stagingExchange, error) {
+// Rebuilding the supported recorder envelope rejects extra fields at every HAR level.
+func importSanitizedHAR(data string, matches []requestMatch, window stagingClockWindow) ([]stagingExchange, error) {
 	var source struct {
 		Log struct {
 			Entries []struct {
@@ -202,50 +258,68 @@ func importSanitizedHAR(data string, matching requestMatch, first time.Time) (st
 			} `json:"entries"`
 		} `json:"log"`
 	}
-	var exchange stagingExchange
-	errInvalid := errors.New("invalid sanitized single-exchange HAR")
-	if !jsontext.Value(data).IsValid() || json.Unmarshal([]byte(data), &source) != nil || len(source.Log.Entries) != 1 {
-		return exchange, errInvalid
+	errInvalid := errors.New("invalid sanitized traversal HAR")
+	if len(matches) == 1 {
+		errInvalid = errors.New("invalid sanitized single-exchange HAR")
 	}
-	entry := source.Log.Entries[0]
-	exchange.startedAt, exchange.body = entry.StartedAt, entry.Response.Content.Text
-	started, err := time.Parse(time.RFC3339Nano, exchange.startedAt)
-	if err != nil || !harStartedUTC.MatchString(exchange.startedAt) || started.After(first) || exchange.body == "" {
-		return exchange, errInvalid
+	if !jsontext.Value(data).IsValid() || json.Unmarshal([]byte(data), &source) != nil || len(source.Log.Entries) != len(matches) {
+		return nil, errInvalid
+	}
+	exchanges := make([]stagingExchange, len(matches))
+	var previous time.Time
+	for i, entry := range source.Log.Entries {
+		started, err := time.Parse(time.RFC3339Nano, entry.StartedAt)
+		if err != nil || !harStartedUTC.MatchString(entry.StartedAt) || entry.Response.Content.Text == "" ||
+			started.Before(previous) || !started.Before(window.expires) ||
+			(i == 0 && started.After(window.first)) || (window.freshnessChecked && started.After(window.last)) {
+			return nil, errInvalid
+		}
+		exchanges[i] = stagingExchange{startedAt: entry.StartedAt, body: entry.Response.Content.Text}
+		previous = started
 	}
 	var original any
 	if Decode(bytes.NewBufferString(data), &original) != nil {
-		return exchange, errInvalid
+		return nil, errInvalid
 	}
-	expected, _ := json.Marshal(recorderHAR(exchange, matching))
+	expected, _ := json.Marshal(recorderHAR(exchanges, matches))
 	canonical, err := json.Marshal(original)
 	if err != nil || !bytes.Equal(canonical, expected) {
-		return exchange, errInvalid
+		return nil, errInvalid
 	}
-	return exchange, nil
+	return exchanges, nil
 }
 
-func recorderHAR(exchange stagingExchange, matching requestMatch) map[string]any {
-	bodyLength := len(exchange.body)
-	entry := map[string]any{
-		"startedDateTime": exchange.startedAt, "time": 0,
-		"timings": map[string]int{"send": 0, "wait": 0, "receive": 0}, "cache": map[string]any{},
-		"request": map[string]any{
-			"method": matching.Method, "url": stagingOrigin + matching.Path,
-			"httpVersion": "HTTP/1.1", "headers": []any{}, "cookies": []any{},
-			"queryString": []any{}, "headersSize": -1, "bodySize": 0,
-		},
-		"response": map[string]any{
-			"status": 200, "statusText": "OK", "httpVersion": "HTTP/1.1",
-			"headers": []map[string]string{{"name": "Content-Type", "value": jsonMediaType}},
-			"cookies": []any{}, "redirectURL": "", "headersSize": -1, "bodySize": bodyLength,
-			"content": map[string]any{"size": bodyLength, "mimeType": jsonMediaType, "text": exchange.body},
-		},
+func recorderHAR(exchanges []stagingExchange, matches []requestMatch) map[string]any {
+	entries := make([]map[string]any, len(exchanges))
+	for i, exchange := range exchanges {
+		matching := matches[i]
+		url := stagingOrigin + matching.Path
+		query := []map[string]string{}
+		if matching.RawQuery != "" {
+			url += "?" + matching.RawQuery
+			query = append(query, map[string]string{"name": "cursor", "value": matching.cursor()})
+		}
+		bodyLength := len(exchange.body)
+		entries[i] = map[string]any{
+			"startedDateTime": exchange.startedAt, "time": 0,
+			"timings": map[string]int{"send": 0, "wait": 0, "receive": 0}, "cache": map[string]any{},
+			"request": map[string]any{
+				"method": matching.Method, "url": url,
+				"httpVersion": "HTTP/1.1", "headers": []any{}, "cookies": []any{},
+				"queryString": query, "headersSize": -1, "bodySize": 0,
+			},
+			"response": map[string]any{
+				"status": 200, "statusText": "OK", "httpVersion": "HTTP/1.1",
+				"headers": []map[string]string{{"name": "Content-Type", "value": jsonMediaType}},
+				"cookies": []any{}, "redirectURL": "", "headersSize": -1, "bodySize": bodyLength,
+				"content": map[string]any{"size": bodyLength, "mimeType": jsonMediaType, "text": exchange.body},
+			},
+		}
 	}
 	return map[string]any{
 		"log": map[string]any{
 			"version": "1.2", "creator": map[string]string{"name": "Release Verification", "version": "1"},
-			"entries": []map[string]any{entry},
+			"entries": entries,
 		},
 	}
 }

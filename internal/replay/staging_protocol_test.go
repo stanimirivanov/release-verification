@@ -11,22 +11,24 @@ import (
 )
 
 func TestDetectStagingProtocol(t *testing.T) {
-	t.Parallel()
 	for _, test := range []struct {
 		name, synopsis string
+		multi          bool
 		want           stagingProtocol
 	}{
-		{"prefer HTTP", "[--staging-verify | --staging-replay-endpoint URL]", stagingHTTP},
-		{"support legacy verifier", "[--staging-verify]", stagingVerifiedBody},
-		{"require exact option", "[--staging-replay-endpoint-extra URL]", ""},
+		{"prefer HTTP", "[--staging-verify | --staging-replay-endpoint URL]", false, stagingHTTP},
+		{"support legacy verifier", "[--staging-verify]", false, stagingVerifiedBody},
+		{"prefer multi-page HTTP", "[--staging-verify [--staging-pages N] | --staging-replay-endpoint URL [--staging-pages N]]", true, stagingHTTP},
+		{"use multi-page legacy instead of single-page HTTP", "[--staging-verify [--staging-pages N] | --staging-replay-endpoint URL]", true, stagingVerifiedBody},
+		{"require multi-page support", "[--staging-verify | --staging-replay-endpoint URL]", true, ""},
+		{"require exact option", "[--staging-replay-endpoint-extra URL]", false, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
 			runner := writeStagingTestRunner(t, fmt.Sprintf(`
 [ "$#" -eq 1 ] && [ "$1" = --help ] || exit 1
 printf 'usage: performance-catalog-pilot %%s\n' '%s' >&2
 `, test.synopsis))
-			got, err := detectStagingProtocol(t.Context(), runner)
+			got, err := detectStagingProtocol(t.Context(), runner, test.multi)
 			if got != test.want || (err != nil) != (test.want == "") {
 				t.Fatalf("got protocol %q and error %v, want %q", got, err, test.want)
 			}
@@ -35,7 +37,6 @@ printf 'usage: performance-catalog-pilot %%s\n' '%s' >&2
 }
 
 func TestLegacyStagingReaderReceivesExactMicrocksBody(t *testing.T) {
-	t.Parallel()
 	const body = "{ \"z\" : 1, \"a\" : 2 }\n"
 	const query = "page=approved"
 	simulation := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -70,6 +71,8 @@ printf '%s\n' '{"observation":{"outcome":"passed","output":{"catalog":"accepted"
 	}
 }
 
+// Keep these tests serial. A concurrent fork can briefly inherit a writable
+// runner descriptor before exec closes it, causing an ETXTBSY launch failure.
 func writeStagingTestRunner(t *testing.T, script string) string {
 	t.Helper()
 	runner := filepath.Join(t.TempDir(), "runner")
