@@ -17,24 +17,49 @@ import (
 )
 
 type census struct {
-	CompleteHoldoutGroups  int      `json:"completeHoldoutGroups"`
-	ConfirmedHoldoutGroups int      `json:"confirmedHoldoutGroups"`
-	HoldoutPairs           []string `json:"holdoutPairs"`
-	CompleteGroupGap       int      `json:"completeGroupGap"`
-	ConfirmedGroupGap      int      `json:"confirmedGroupGap"`
-	PairGap                int      `json:"pairGap"`
+	CompleteHoldoutGroups  int            `json:"completeHoldoutGroups"`
+	ConfirmedHoldoutGroups int            `json:"confirmedHoldoutGroups"`
+	HoldoutPairs           []string       `json:"holdoutPairs"`
+	CompleteGroupGap       int            `json:"completeGroupGap"`
+	ConfirmedGroupGap      int            `json:"confirmedGroupGap"`
+	PairGap                int            `json:"pairGap"`
+	IndependentPairs       []reviewedPair `json:"independentPairs"`
+	ReviewedPairGap        int            `json:"reviewedPairGap"`
 }
 
 type splitManifest struct {
-	Version int     `json:"version"`
-	Groups  []group `json:"groups"`
+	Version       int                  `json:"version"`
+	Groups        []group              `json:"groups"`
+	Unarchived    []unarchivedRevision `json:"unarchived,omitempty"`
+	HoldoutSealed bool                 `json:"holdoutSealed,omitempty"`
+}
+
+func (s *splitManifest) sealHoldout() {
+	s.HoldoutSealed = true
+	for i := range s.Groups {
+		g := &s.Groups[i]
+		if g.Split == "holdout" {
+			for j := range g.Episodes {
+				g.Episodes[j].CompletedAt = nil
+			}
+		}
+	}
+}
+
+type unarchivedRevision struct {
+	PR         pullRequest   `json:"pullRequest"`
+	Head       string        `json:"head"`
+	Base       string        `json:"base"`
+	ObservedAt time.Time     `json:"observedAt"`
+	Linked     []pullRequest `json:"linkedPullRequests,omitempty"`
 }
 
 type group struct {
-	ID         string    `json:"id"`
-	Split      string    `json:"split"`
-	LastIntake time.Time `json:"lastIntake"`
-	Episodes   []episode `json:"episodes"`
+	ID              string    `json:"id"`
+	Split           string    `json:"split"`
+	LastIntake      time.Time `json:"lastIntake"`
+	Episodes        []episode `json:"episodes"`
+	UnarchivedCount int       `json:"unarchivedCount,omitempty"`
 }
 
 type episode struct {
@@ -50,6 +75,10 @@ type episode struct {
 }
 
 var repoName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
+
+func (p pullRequest) valid() bool {
+	return p.Number > 0 && repoName.MatchString(p.Provider)
+}
 
 func (p pullRequest) key() string {
 	return fmt.Sprintf("%s#%d", strings.ToLower(p.Provider), p.Number)
@@ -71,20 +100,54 @@ func (l links) join(a, b string) {
 	}
 }
 
-func buildSplit(archives []archive) (splitManifest, error) {
+func (l links) connect(pr string, related []pullRequest) error {
+	for _, linked := range related {
+		if !linked.valid() {
+			return fmt.Errorf("invalid linked pull request for %s", pr)
+		}
+		l.join(pr, linked.key())
+	}
+	return nil
+}
+
+func buildSplit(archives []archive, pending []unarchivedRevision) (splitManifest, error) {
 	lineage := make(links)
 	groups := make(map[string]*group)
 	seen := make(map[string]bool)
 	for _, a := range archives {
 		pr := pullRequest{a.Snapshot.Provider, a.PR.Number}.key()
-		for _, linked := range a.Lineage.Linked {
-			if linked.Number <= 0 || !repoName.MatchString(linked.Provider) {
-				return splitManifest{}, fmt.Errorf("invalid linked pull request for %s", pr)
-			}
-			lineage.join(pr, linked.key())
+		if err := lineage.connect(pr, a.Lineage.Linked); err != nil {
+			return splitManifest{}, err
+		}
+	}
+	pending = slices.Clone(pending)
+	slices.SortFunc(pending, func(a, b unarchivedRevision) int {
+		return cmp.Or(a.ObservedAt.Compare(b.ObservedAt), cmp.Compare(a.PR.key(), b.PR.key()), cmp.Compare(a.Head, b.Head), cmp.Compare(a.Base, b.Base))
+	})
+	for _, row := range pending {
+		if !row.PR.valid() || !gitRevision(row.Head) || !gitRevision(row.Base) || row.ObservedAt.IsZero() {
+			return splitManifest{}, errors.New("invalid PR coordinates or time for unarchived revision")
+		}
+		if err := lineage.connect(row.PR.key(), row.Linked); err != nil {
+			return splitManifest{}, err
 		}
 	}
 
+	ensureGroup := func(pr string, at time.Time) *group {
+		id := lineage.group(pr)
+		if groups[id] == nil {
+			groups[id] = &group{ID: id, Episodes: []episode{}}
+		}
+		g := groups[id]
+		if at.After(g.LastIntake) {
+			g.LastIntake = at
+		}
+		return g
+	}
+	for _, row := range pending {
+		g := ensureGroup(row.PR.key(), row.ObservedAt)
+		g.UnarchivedCount++
+	}
 	for _, a := range archives {
 		e, err := reviewArchive(a)
 		if err != nil {
@@ -94,23 +157,15 @@ func buildSplit(archives []archive) (splitManifest, error) {
 			return splitManifest{}, fmt.Errorf("duplicate archived episode %s", e.ID)
 		}
 		seen[e.ID] = true
-		id := lineage.group(pullRequest{a.Snapshot.Provider, a.PR.Number}.key())
-		if groups[id] == nil {
-			groups[id] = &group{ID: id}
-		}
-		g := groups[id]
+		g := ensureGroup(pullRequest{a.Snapshot.Provider, a.PR.Number}.key(), e.FeatureCutoff)
 		g.Episodes = append(g.Episodes, e)
-		if e.FeatureCutoff.After(g.LastIntake) {
-			g.LastIntake = e.FeatureCutoff
-		}
 	}
 
-	result := splitManifest{Version: 1, Groups: []group{}}
-	result.Groups = make([]group, 0, len(groups))
+	result := splitManifest{Version: 1, Groups: make([]group, 0, len(groups)), Unarchived: pending}
 	var completeNatural int
 	for _, g := range groups {
 		sortEpisodes(g.Episodes)
-		g.Split = groupEligibility(g.Episodes)
+		g.Split = groupEligibility(*g)
 		if g.Split == "" {
 			completeNatural++
 		}
@@ -178,6 +233,11 @@ func reviewArchive(a archive) (episode, error) {
 	if err != nil {
 		return episode{}, fmt.Errorf("invalid archive %s: %w", id, err)
 	}
+	if a.PaidOverhead != nil {
+		if err := recordPaidOverhead(&reviewed, *a.PaidOverhead); err != nil {
+			return episode{}, fmt.Errorf("invalid archive %s: %w", id, err)
+		}
+	}
 	pinned, err := json.Marshal(a)
 	if err != nil {
 		return episode{}, err
@@ -214,10 +274,16 @@ func sortEpisodes(episodes []episode) {
 	})
 }
 
-func groupEligibility(episodes []episode) string {
-	cohort := episodes[0].Cohort
-	complete := true
-	for _, e := range episodes {
+func groupEligibility(g group) string {
+	if len(g.Episodes) == 0 {
+		return "excluded"
+	}
+	cohort := g.Episodes[0].Cohort
+	if g.UnarchivedCount != 0 && cohort != "natural" {
+		return "mixed cohorts"
+	}
+	complete := g.UnarchivedCount == 0
+	for _, e := range g.Episodes {
 		if e.Cohort != cohort {
 			return "mixed cohorts"
 		}
@@ -247,10 +313,13 @@ func precedingControls(groups []group, cutoff time.Time) []string {
 	return history
 }
 
-func holdoutCensus(frozen splitManifest, archives []archive) (census, error) {
-	reviewed, err := buildSplit(archives)
+func holdoutCensus(frozen splitManifest, archives []archive, reviews []reviewedPair) (census, error) {
+	reviewed, err := buildSplit(archives, frozen.Unarchived)
 	if err != nil {
 		return census{}, err
+	}
+	if frozen.HoldoutSealed {
+		reviewed.sealHoldout()
 	}
 	// Older split manifests predate a separate enrollment-only digest.
 	for i := range reviewed.Groups {
@@ -292,5 +361,16 @@ func holdoutCensus(frozen splitManifest, archives []archive) (census, error) {
 	result.CompleteGroupGap = max(0, minimumCompleteHoldoutGroups-result.CompleteHoldoutGroups)
 	result.ConfirmedGroupGap = max(0, minimumConfirmedHoldoutGroups-result.ConfirmedHoldoutGroups)
 	result.PairGap = max(0, minimumIndependentPairs-len(result.HoldoutPairs))
+	var heldoutReviews []reviewedPair
+	for _, review := range reviews {
+		if pairs[review.Pair] {
+			heldoutReviews = append(heldoutReviews, review)
+		}
+	}
+	result.IndependentPairs, err = validateIndependentPairs(heldoutReviews, pairs)
+	if err != nil {
+		return census{}, err
+	}
+	result.ReviewedPairGap = max(0, minimumIndependentPairs-len(result.IndependentPairs))
 	return result, nil
 }

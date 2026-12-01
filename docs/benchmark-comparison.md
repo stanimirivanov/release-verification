@@ -2,6 +2,8 @@
 
 Use the frozen natural split and private training and calibration archives. Retain the original enrollment and the reviewed decision inputs for each calibration and holdout episode. Keep the holdout control archives and paid timing exports sealed while freezing. The split records enrollment digests separately from control archive digests. Generate a fresh split from the same pinned corpus if the saved manifest predates enrollment digests. [M4 archive and split](benchmark-archive.md)
 
+The [intake runbook](benchmark-intake.md#freeze-with-the-approved-policy-evidence) shows how to assemble these inputs from a split with holdout completion timestamps sealed.
+
 ## Freeze calibration and schedules
 
 Build `rv` with the Go version in `go.mod`. Build `predictive-decisions` and `predictive-ordered-schedule` from a reviewed Argus revision with the producer interfaces tracked in [Argus #330](https://github.com/stanimirivanov/argus/issues/330). Retain the owner training index, observations, reviewed constraints, request, exact decision output and revision. The decision command uses unlabeled target candidates. It reads the completed historical controls that precede the target window. An explicit empty training index returns reviewed cold-start estimates and requires full control. Run it against historical inputs compatible with each benchmark episode’s own feature cutoff.

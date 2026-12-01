@@ -274,7 +274,7 @@ func scorecardEpisode(freezeSHA string, plan scoredPlan, cohort cohortPlan, e sp
 		}
 		if reviewed.ArchiveSHA256 != e.ArchiveSHA256 || reviewed.EnrollmentSHA256 != e.EnrollmentSHA256 ||
 			reviewed.Cohort != e.Cohort || !reviewed.FeatureCutoff.Equal(e.FeatureCutoff) ||
-			reviewed.CompletedAt == nil || !reviewed.CompletedAt.Equal(*e.CompletedAt) || len(reviewed.Exclusions) != 0 ||
+			reviewed.CompletedAt == nil || (e.CompletedAt != nil && !reviewed.CompletedAt.Equal(*e.CompletedAt)) || len(reviewed.Exclusions) != 0 ||
 			!slices.Equal(reviewed.Pairs, e.Pairs) {
 			return row, errors.New("control evidence does not match the pinned holdout archive")
 		}

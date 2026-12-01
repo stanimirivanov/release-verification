@@ -75,15 +75,18 @@ type archive struct {
 	Checks          []archivedCheck `json:"checks"`
 	ControlComplete bool            `json:"controlComplete"`
 	CostsComplete   bool            `json:"costsComplete"`
+	PaidOverhead    *observedCosts  `json:"incompletePaidOverhead,omitempty"`
 	Exclusions      []string        `json:"exclusions"`
 }
 
 func Run(args []string, in io.Reader, out io.Writer) error {
-	const usage = "usage: rv benchmark archive|import-costs|split|census|freeze|replay|scorecard"
+	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|replay|scorecard"
 	if len(args) != 1 {
 		return errors.New(usage)
 	}
 	switch args[0] {
+	case "intake":
+		return runIntake(in, out)
 	case "import-costs":
 		return runCostImport(in, out)
 	case "archive":
@@ -98,14 +101,19 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 		return json.NewEncoder(out).Encode(result)
 	case "split":
 		var source struct {
-			Episodes []archive `json:"episodes"`
+			Episodes    []archive            `json:"episodes"`
+			Unarchived  []unarchivedRevision `json:"unarchived,omitempty"`
+			SealHoldout bool                 `json:"sealHoldout,omitempty"`
 		}
 		if err := decode(in, &source); err != nil {
 			return err
 		}
-		result, err := buildSplit(source.Episodes)
+		result, err := buildSplit(source.Episodes, source.Unarchived)
 		if err != nil {
 			return err
+		}
+		if source.SealHoldout {
+			result.sealHoldout()
 		}
 		return json.NewEncoder(out).Encode(result)
 	case "freeze":
@@ -116,13 +124,14 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 		return runScorecard(in, out)
 	case "census":
 		var source struct {
-			Episodes []archive     `json:"episodes"`
-			Split    splitManifest `json:"split"`
+			Episodes         []archive      `json:"episodes"`
+			Split            splitManifest  `json:"split"`
+			IndependentPairs []reviewedPair `json:"independentPairs,omitempty"`
 		}
 		if err := decode(in, &source); err != nil {
 			return err
 		}
-		result, err := holdoutCensus(source.Split, source.Episodes)
+		result, err := holdoutCensus(source.Split, source.Episodes, source.IndependentPairs)
 		if err != nil {
 			return err
 		}

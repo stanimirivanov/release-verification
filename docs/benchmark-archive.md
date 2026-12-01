@@ -2,6 +2,8 @@
 
 Release Verification enrolls a provider PR revision at the M2 registration and live-attempt boundary. Keep the enrollment and resulting archive in restricted storage authorized for every registration. They contain raw consumer evidence and are separate from the audience-filtered provider assessment.
 
+Use the [natural intake runbook](benchmark-intake.md) to reconcile consecutive revisions for both candidate pairs and prepare the sealed freeze inputs.
+
 ## Enroll and reconcile an episode
 
 Retain the provider event, build receipts, signed registration documents and receipts, and the complete `rv registration discover` snapshot from the same scope as the live runs. Record the eligible checks and their policy inputs before running them. Run `rv live` for every check in that frozen snapshot, including optional checks. Keep runner retries in the same private evidence directory and retain the final report for each check so all earlier attempts stay available.

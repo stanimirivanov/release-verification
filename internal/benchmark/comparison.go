@@ -53,7 +53,9 @@ func indexSplit(split splitManifest) (map[string]splitEpisode, error) {
 			}
 			switch group.Split {
 			case "training", "calibration", "holdout":
-				if e.Cohort != "natural" || e.CompletedAt == nil || !slices.Equal(e.History, precedingControls(earlier, e.FeatureCutoff)) {
+				sealed := split.HoldoutSealed && group.Split == "holdout"
+				if e.Cohort != "natural" || (e.CompletedAt == nil) != sealed ||
+					!slices.Equal(e.History, precedingControls(earlier, e.FeatureCutoff)) {
 					return nil, fmt.Errorf("invalid split history for %q", e.ID)
 				}
 			case "pilot", "seeded", "mixed cohorts", "excluded":
