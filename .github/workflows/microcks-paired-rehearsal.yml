@@ -1,0 +1,63 @@
+name: M4 Microcks paired-control qualification
+on:
+  push:
+    branches: [evidence/issue-56-pilot]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  qualify:
+    name: Microcks and Release Verification paired controls
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Fetch and verify exact upstream AMD64 images
+        env:
+          UPSTREAM_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          proof="$RUNNER_TEMP/rv-microcks-proof"
+          mkdir -p "$proof"
+          fetch_artifact() {
+            local id=$1 expected=$2 output=$3
+            curl -fsSL --retry 3 -H "Authorization: Bearer $UPSTREAM_TOKEN" \
+              "https://api.github.com/repos/microcks/microcks/actions/artifacts/$id/zip" -o "$output"
+            printf "%s  %s\n" "$expected" "$output" | sha256sum --check
+          }
+          fetch_artifact 14913743280 167433af55c69e0c68b95f8f7e52d433fe8171b30f5932b66edaf9bdb6afa604 "$proof/baseline.zip"
+          fetch_artifact 15158486509 ac755c2b51e2979bdc442d6fd0a2863255e8773ef4e0b976be586bf79b889643 "$proof/candidate.zip"
+      - name: Enroll and execute complete live paired controls
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/rv-microcks-proof"
+          scripts/check-microcks-benchmark.sh "$proof/baseline.zip" "$proof/candidate.zip" "$proof/control"
+      - name: Encrypt the retained control and enrollment for the evidence custodian
+        run: |
+          set -euo pipefail
+          umask 077
+          proof="$RUNNER_TEMP/rv-microcks-proof"
+          tar -C "$proof/control" -cf "$proof/control.tar" archive.json frozen-enrollment.json split.json \
+            enrollment.json live registration.json registration.sig registration-receipt.json signers snapshot.json \
+            provenance.json independence.md seed.json environment.json catalog.openapi.yaml runner runner-build.txt \
+            baseline-image.json candidate-image.json wrong-build-control.json
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$proof/control.tar" \
+            -out "$proof/control.cms" .github/issue-56-rehearsal-cert.pem
+          jq -n --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" --arg commit "$GITHUB_SHA" \
+            --arg sha "$(sha256sum "$proof/control/archive.json" | cut -d" " -f1)" \
+            '{run:$run,attempt:$attempt,commit:$commit,archiveSHA256:$sha}' > "$proof/identity.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: issue-56-microcks-paired-control
+          path: |
+            ${{ runner.temp }}/rv-microcks-proof/control.cms
+            ${{ runner.temp }}/rv-microcks-proof/identity.json
+          retention-days: 30
+          if-no-files-found: error
