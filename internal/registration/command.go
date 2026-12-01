@@ -154,3 +154,33 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	}
 	return json.NewEncoder(out).Encode(result)
 }
+
+// Verify checks that a retained discovery snapshot has its original content
+// and includes only receipts in the stated PR scope.
+func (p Population) Verify() error {
+	if !repo.MatchString(p.Provider) || !name.MatchString(p.Target) || p.PR.Number <= 0 ||
+		!revision.MatchString(p.PR.Head) || (p.PR.Capability != "" && !name.MatchString(p.PR.Capability)) {
+		return errors.New("invalid PR discovery snapshot scope")
+	}
+	data, err := json.Marshal(p.Snapshot)
+	if err != nil {
+		return err
+	}
+	if digest(data) != p.SnapshotRevision {
+		return errors.New("source snapshot revision does not match its content")
+	}
+	previous := ""
+	for _, item := range p.Obligations {
+		r := item.Registration
+		id := item.Identity()
+		if item.Retired || id <= previous || r.Provider != p.Provider || r.Target != p.Target ||
+			(p.PR.Capability != "" && r.Capability != "" && p.PR.Capability != r.Capability) {
+			return fmt.Errorf("invalid or out-of-scope source snapshot registration %q", id)
+		}
+		if err := r.validate(); err != nil || len(item.Revision) != 64 || !revision.MatchString(item.Revision) {
+			return fmt.Errorf("invalid source snapshot registration %q", id)
+		}
+		previous = id
+	}
+	return nil
+}
