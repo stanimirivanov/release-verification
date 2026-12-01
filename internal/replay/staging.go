@@ -462,9 +462,12 @@ func stageReaderHTTP(ctx context.Context, client *http.Client, target, runner st
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		requests = append(requests, stagingRequestEvidence{matches[i], SHA256(data)})
 		w.Header().Set("Content-Type", jsonMediaType)
-		_, _ = w.Write(data)
+		if _, err := w.Write(data); err != nil {
+			responseError = err
+			return
+		}
+		requests = append(requests, stagingRequestEvidence{matches[i], SHA256(data)})
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()
@@ -527,13 +530,22 @@ func stagingRunnerCommand(ctx context.Context, path string, args ...string) *exe
 	return cmd
 }
 
+const stagingReaderUnverifiedMessage = "staging catalog observation is unverified"
+
+var errStagingReaderUnverified = errors.New(stagingReaderUnverifiedMessage)
+
 func runStagingReader(ctx context.Context, runner string, input []byte, times []string, args ...string) (stagingObservation, error) {
 	cmd := stagingRunnerCommand(ctx, runner, args...)
 	cmd.Stdin = bytes.NewReader(input)
-	var response limitedOutput
-	cmd.Stdout = &response
+	var response, stderr limitedOutput
+	cmd.Stdout, cmd.Stderr = &response, &stderr
 	var observed stagingObservation
 	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 &&
+			response.buf.Len() == 0 && stderr.buf.String() == stagingReaderUnverifiedMessage+"\n" {
+			return observed, fmt.Errorf("%w: %w", errStagingReaderUnverified, err)
+		}
 		return observed, fmt.Errorf("consumer replay runner unavailable: %w", err)
 	}
 	if decodeStaging(response.buf.Bytes(), &observed) != nil || observed.Observation.Output == nil ||

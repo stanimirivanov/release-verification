@@ -18,7 +18,10 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: rv assess|live|registration|compare|replay|replay-case|package-staging|replay-staging [flags]")
+		return fmt.Errorf("usage: rv assess|live|registration|compare|replay|replay-case|package-staging|replay-staging|reduce-staging [flags]")
+	}
+	if args[0] == "reduce-staging" {
+		return replay.ReduceStaging(args[1:])
 	}
 	if args[0] == "replay-staging" {
 		return replay.RunStaging(args[1:])

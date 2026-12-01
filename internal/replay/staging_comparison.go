@@ -145,16 +145,7 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 		return err
 	}
 
-	// All sources now support the completed live comparison. Replay can only
-	// update the verification of those results.
-	report.LiveFinding = "newly exposed failure"
-	report.Cases = make(map[string]*stagingCaseReport, len(prepared))
-	for _, c := range prepared {
-		caseReport := newStagingReport(c.Traversal, bundle.Image, report.BundleSHA, started)
-		caseReport.Stage = "runner identity"
-		report.Cases[c.spec.name] = &stagingCaseReport{stagingReport: caseReport}
-	}
-	report.Stage = "runner identity"
+	initStagingComparisonReport(report, started, prepared)
 	if err := filestate.Write(out, report); err != nil {
 		return err
 	}
@@ -177,6 +168,25 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 		return err
 	}
 
+	return replayPreparedStagingComparison(ctx, executable, protocol, out, prepared, report, simulate)
+}
+
+func initStagingComparisonReport(report *stagingComparisonReport, started time.Time, prepared []preparedStagingCase) {
+	// All sources now support the completed live comparison. Replay can only
+	// update the verification of those results.
+	report.LiveFinding = "newly exposed failure"
+	report.Stage = "runner identity"
+	report.Cases = make(map[string]*stagingCaseReport, len(prepared))
+	for _, c := range prepared {
+		caseReport := newStagingReport(c.Traversal, microcksfixture.Image, report.BundleSHA, started)
+		caseReport.Stage = report.Stage
+		report.Cases[c.spec.name] = &stagingCaseReport{stagingReport: caseReport}
+	}
+}
+
+func replayPreparedStagingComparison(ctx context.Context, executable string, protocol stagingProtocol, out string,
+	prepared []preparedStagingCase, report *stagingComparisonReport, simulate stagingSimulation,
+) error {
 	report.Stage = "case replay"
 	var result error
 	for _, c := range prepared {
@@ -198,6 +208,17 @@ func runStagingComparison(ctx context.Context, data []byte, runner, out string, 
 
 func runStagingCase(ctx context.Context, c preparedStagingCase, runner string,
 	report *stagingCaseReport, simulate stagingSimulation,
+) error {
+	return replayStagingCase(ctx, c, runner, report, simulate, func(observed stagingObservation, err error) error {
+		if err != nil {
+			return err
+		}
+		return agreeStagingObservation(&report.stagingReport, observed)
+	})
+}
+
+func replayStagingCase(ctx context.Context, c preparedStagingCase, runner string,
+	report *stagingCaseReport, simulate stagingSimulation, observe func(stagingObservation, error) error,
 ) error {
 	if err := ctx.Err(); err != nil {
 		report.Stage = "case startup"
@@ -227,15 +248,14 @@ func runStagingCase(ctx context.Context, c preparedStagingCase, runner string,
 		report.Stage = "reader replay"
 		observed, requests, err := replayStagingTraversal(ctx, report.ReplayProtocol, client, endpoint, runner,
 			c.spec.claimedPages, c.Matching, c.exchanges, c.Traversal.ValidationTimes)
-		if err != nil {
-			return err
+		if len(requests) > 0 {
+			report.Requests = requests
+			report.RequestOrderBasis = "http"
+			if report.ReplayProtocol == stagingVerifiedBody {
+				report.RequestOrderBasis = "closed-transport"
+			}
 		}
-		report.Requests = requests
-		report.RequestOrderBasis = "http"
-		if report.ReplayProtocol == stagingVerifiedBody {
-			report.RequestOrderBasis = "closed-transport"
-		}
-		return agreeStagingObservation(&report.stagingReport, observed)
+		return observe(observed, err)
 	})
 	if err != nil {
 		return err
