@@ -39,6 +39,15 @@ jobs:
           (cd "$proof/candidate" && GOTOOLCHAIN=go1.26.11 go test -c -trimpath -o "$proof/candidate.test" ./internal/httpapi)
           (cd "$proof/argus" && GOTOOLCHAIN=go1.26.11 go build -trimpath -o "$proof/reader" ./cmd/performance-catalog-pilot)
           go build -trimpath -o "$proof/rv" ./cmd/rv
+      - name: Install the pinned jq used by the qualification
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rv-holdout-tools"
+          tool="$RUNNER_TEMP/rv-holdout-tools/jq"
+          curl -fsSL --retry 3 https://github.com/jqlang/jq/releases/download/jq-1.8.1/jq-linux-amd64 -o "$tool"
+          printf '%s  %s\n' 020468de7539ce70ef1bceaf7cde2e8c4f2ca6c3afb84642aabc5c97d9fc2a0d "$tool" | sha256sum --check
+          chmod 755 "$tool"
+          printf '%s\n' "$RUNNER_TEMP/rv-holdout-tools" >> "$GITHUB_PATH"
       - name: Run selector discovery and live paired attempts with retries
         run: |
           set -euo pipefail
