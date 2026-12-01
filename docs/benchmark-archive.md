@@ -110,13 +110,61 @@ The independent Argus pilot script publishes fresh local signed fixture registra
 
 The qualification starts fresh loopback-only providers for two executions of each routed check and retains the M2 deliveries under `live/`. The wrapper verifies that none of the qualification attempt identities appear in the primer and that the final reports were written after the enrollment freeze. The continuation assertion passed on both baseline attempts with two pages and the `checkout-smoke` profile. Both candidate attempts stopped at one page and rejected the incomplete snapshot. The optional single-page assertion passed twice on each build. The unavailable runner remained enrolled with zero attempts and an incomplete finding. The three rows reconcile to the discovery snapshot. The M2 runner lacks per-attempt cost telemetry and the whole control did not complete, so the episode contributes pilot evidence only.
 
+## Microcks → Release Verification pilot qualification
+
+[Microcks PR #2441](https://github.com/microcks/microcks/pull/2441) merged on November 26, 2026, before the December 1 qualification enrollment. The [ownership review](../benchmark/microcks-2441/independence.md) and [build pins](../benchmark/microcks-2441/provenance.json) establish separately maintained provider builds and consumer code. The baseline workflow built the exact PR base. The candidate workflow built its upstream squash commit, which has the same source tree and sole parent as the PR head. The December 1 executions use those upstream builds as a current qualification pair. Admission of a historical natural episode requires the original timely enrollment, paired controls, and paid records. Those records are unavailable for #2441. [PR head commit](https://github.com/microcks/microcks/commit/f69b109c8de4e3dd88753e91d8dac6eb7fe810e8), [candidate build commit](https://github.com/microcks/microcks/commit/8c116398fde3487287827769277fdc05bba3761d)
+
+Download the two upstream Actions ZIP archives through the authenticated repository artifact API using the IDs in the build pins. Retain the original provider PR, commit and build receipts with the archive. The wrapper verifies both ZIP digests before enrollment, checks each loaded image against the pinned OCI manifest or config ID, and records the canonical manifest digests in the live comparison. Use Linux amd64, the Go toolchain from `go.mod`, Docker, `jq`, `unzip` and `ssh-keygen`.
+
+```sh
+scripts/check-microcks-benchmark.sh BASELINE.zip CANDIDATE.zip NEW_PRIVATE_EVIDENCE_DIRECTORY
+```
+
+The wrapper uses a disposable signer and local registry to exercise publication, discovery and the paired-control workflow. It freezes a single pilot check with a pinned runner, seed, environment and scenario. The signature authenticates the document inside this rehearsal. Owner approval of the exact registration and eligibility requires the protected publication and review below. Every attempt starts fresh Catalog endpoints and a fresh upstream container. It checks the two valid Catalog examples and the two invalid controls from the existing conformance policy. The upstream HEAD fix itself is outside that assertion. The native images support the OpenAPI check. Groovy dispatch requires a JVM image. [Microcks native dispatcher support](https://microcks.io/blog/microcks-1.13.0-release/)
+
+The wrapper retains two distinct paired executions, their attempt deliveries and the original costless M2 archive. Its wrong-build control must produce incomplete evidence. A terminal conformance result without the required case and both named examples yields an interrupted attempt. Completed observations that disagree with the assertion yield failed attempts. Rebuild the archive from `enrollment.json` with `rv benchmark archive` and recreate the split to reproduce the episode and archive digests. The pilot remains excluded from the natural split after any import of same-run pilot costs.
+
+## Enroll a reviewed Microcks episode
+
+Use an eligible open upstream PR revision. Keep a dated record of the eligibility decision and freeze its exact base, head, two upstream build receipts, registration population and policy before any measured attempt. For historical intake, recover those same records from the original enrollment and workflow. Apply the review to the exact PR revision and retain evidence for known lineage links. Keep an immutable independence review identifying who owns the provider build and who owns the consumer assertion.
+
+1. The Release Verification owner reviews the exact registration and authorizes a designated publisher to sign it from its protected, immutable checkout. In the approved registration use `microcks/microcks` and the agreed target, and pin both the consumer and assertion revisions to the SHA-256 of the approved `microcks-benchmark-runner` executable. For this runner set `runner` to `microcks-conformance-ci`. Keep the approved checkout and runner build receipt. Follow [consumer preview and publication](registration.md#consumer-preview-and-publication) to deliver the signed envelope to the real registry. Retain the approved registration bytes, detached signature, publisher workflow run reference and acknowledged registry publication.
+2. The registry operator verifies publication with the independently maintained allowed-signers policy and returns the trusted `rv registration discover` snapshot for the same provider, target and PR request. Check that the signed document digest agrees with the publication receipt and the receipt for the active registration in discovery. Retain the trusted discovery response and policy version.
+3. On the authorized runner worker, verify the upstream archives against the original build receipts and load their images. Match each loaded Linux amd64 image ID to its receipt's OCI manifest or config digest and retain the inspection output. Use the same `baseline` and `candidate` records in the runner's build crosswalk as in the [pilot build pins](../benchmark/microcks-2441/provenance.json). Record the canonical manifest SHA-256 values without the `sha256:` prefix in the frozen request. Pin the approved Catalog contract and seed in the route. The seed has the same fields as the pilot's `seed.json`. Record the reviewed worker environment and read the executable's scenario for the exact fixture.
+
+```sh
+"$RUNNER" -describe-scenario -contract "$CONTRACT" -seed "$SEED"
+```
+
+The owner reviews the exact eligibility entries for the trusted population, including required status, criticality, prerequisites, immutable seed and environment references, and the runner scenario. Retain that approval and the exact `frozen-enrollment.json` with `lineage.cohort` set to `natural`. Verify its `snapshot` equals the trusted discovery response before execution.
+
+Configure the [consumer-owned route](registration.md#consumer-owned-execution) to run the pinned executable with `-baseline` and `-candidate` set to the verified local image IDs, `-contract` and `-seed` set to the approved fixture files, and `-provenance` set to the trusted build crosswalk. Keep publication credentials in the protected publishing job. The live runner receives the registration receipt and pinned request through the normal `rv live` route.
+
+For each eligible check, set `IDENTITY` to its registration identity and run the live command against the registry that produced the trusted snapshot. Use a fixed operator entry point when connecting remotely. Save each report under a distinct filename for the check and attempt. The example uses a check-specific output directory and assumes that `STORE`, `TARGET`, `ROUTES`, and the CLI path `RV` are already configured by the operator.
+
+```sh
+jq -e --arg identity "$IDENTITY" '
+  (.eligible[] | select(.registrationIdentity == $identity)) as $check |
+  {pullRequest,base,baselineSHA256,candidateSHA256} +
+  ($check | {registrationIdentity,scenario})
+' frozen-enrollment.json > "$CHECK_OUT/request.json"
+
+for pair in 1 2; do
+  "$RV" live --store "$STORE" --provider microcks/microcks --target "$TARGET" \
+    --routes "$ROUTES" --evidence "$PRIVATE_LIVE_DIR" < "$CHECK_OUT/request.json" > "$CHECK_OUT/pair-$pair.json"
+  jq -e --slurpfile enrollment frozen-enrollment.json '
+    .request.snapshotRevision == $enrollment[0].snapshot.snapshotRevision
+  ' "$CHECK_OUT/pair-$pair.json" >/dev/null
+done
+```
+
+Use the same private live directory for retries so each final report includes retained earlier attempts. A mismatched discovery revision leaves the frozen episode incomplete. Keep the final report for each check in `observations` and record a trusted `completedAt` when the full control completes. Run `rv benchmark archive` with that enrollment and import paid costs from the same authorized workflow using its original metering receipt. Include the required setup and selector overhead alongside attempt costs. Keep the original costless archive and rerun the archive and split commands to verify their identities. The owner-approved policy, registry evidence and provider receipts stay with it. An episode with missing control or paid evidence stays visible as excluded from the natural split.
+
 ## Pair inventory and natural history
 
 | Provider → consumer | Available evidence | Natural controls admitted |
 | --- | --- | --- |
 | Perfeng Control Plane → Argus | Pinned M2 catalog pilot, including the repeatable continuation break, passing single-page control and unavailable runner above. | 0 |
-| Microcks → Release Verification | The independently maintained Microcks runtime runs in Release Verification's `TestPackagedReplay` and provider conformance CI. The current pin is `quay.io/microcks/microcks-uber:1.16.0@sha256:0e487a792d542595fe718ec278d22ad9f5f954bb2d84446388d570ca4452b618`. Upstream releases 1.16.0, 1.15.0, 1.14.0 and 1.13.2 are candidates for historical intake. [Upstream release history](https://github.com/microcks/microcks/releases) | 0 |
-
-Historical enrollment for Microcks still needs the provider PR and lineage crosswalk, trusted baseline and candidate image digests, a consumer-owner-approved pinned replay assertion and discovery snapshot, and original paired live attempts covering the eligible checks with completion times and runner costs. Collect consecutive eligible provider changes prospectively if those records are unavailable.
+| Microcks → Release Verification | The exact upstream #2441 build pair has a repeatable [pilot qualification](#microcks--release-verification-pilot-qualification). Historical releases 1.16.0, 1.15.0, 1.14.0 and 1.13.2 require the original exact PR, build, enrollment, control and paid evidence before admission. [Upstream release history](https://github.com/microcks/microcks/releases) | 0 |
 
 The qualified archive has **0 of 50** complete natural holdout PR groups and **0 of 20** groups with confirmed breaks, with **0 of 2** qualifying pairs represented in natural holdout. The known Perfeng → Argus break remains visible in the pilot cohort.

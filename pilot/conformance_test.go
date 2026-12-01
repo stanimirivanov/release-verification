@@ -89,23 +89,8 @@ func checkSchema(t *testing.T, ctx context.Context, mc *microcks.MicrocksContain
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result == nil || result.InProgress || result.TestedEndpoint != endpoint || result.Success != valid || result.TestCaseResults == nil {
-		t.Fatalf("unexpected conformance result: %+v", result)
-	}
-	cases := *result.TestCaseResults
-	if len(cases) != 1 || cases[0].TestStepResults == nil || len(*cases[0].TestStepResults) != 2 {
-		t.Fatalf("expected both listItems examples: %+v", cases)
-	}
-	remaining := map[string]bool{"first": true, "continuation": true}
-	for _, step := range *cases[0].TestStepResults {
-		if step.RequestName == nil || !remaining[*step.RequestName] {
-			t.Fatal("missing or duplicate example name")
-		}
-		delete(remaining, *step.RequestName)
-		if step.Success != valid || (!valid && (step.Message == nil || !strings.Contains(*step.Message, "required property 'items' not found"))) {
-			details, _ := json.Marshal(step)
-			t.Fatalf("unexpected schema step: %s", details)
-		}
+	if err := CatalogConformance(result, endpoint, valid); err != nil {
+		t.Fatal(err)
 	}
 	return result
 }
