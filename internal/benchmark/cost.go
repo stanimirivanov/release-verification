@@ -62,7 +62,11 @@ func inspectPaidCosts(p preparedEpisode, a archive, cost observedCosts) (paidCon
 	if p.Episode != cost.Episode || p.WorkerClass != cost.WorkerClass || strings.TrimSpace(cost.Source) == "" {
 		return paidControl{}, nil, errors.New("paid cost evidence must match the episode and shared worker class and name its evidence source")
 	}
-	setupGaps, err := paidCostGaps("setup", slices.Sorted(maps.Keys(p.Estimate.Setup)), cost.Setup)
+	return tallyPaidControl(a, cost, slices.Sorted(maps.Keys(p.Estimate.Setup)))
+}
+
+func tallyPaidControl(a archive, cost observedCosts, environments []string) (paidControl, []string, error) {
+	setupGaps, err := paidCostGaps("setup", environments, cost.Setup)
 	if err != nil {
 		return paidControl{}, nil, err
 	}

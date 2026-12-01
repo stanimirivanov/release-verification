@@ -79,10 +79,13 @@ type archive struct {
 }
 
 func Run(args []string, in io.Reader, out io.Writer) error {
+	const usage = "usage: rv benchmark archive|import-costs|split|census|freeze|replay|scorecard"
 	if len(args) != 1 {
-		return errors.New("usage: rv benchmark archive|split|census|freeze|replay|scorecard")
+		return errors.New(usage)
 	}
 	switch args[0] {
+	case "import-costs":
+		return runCostImport(in, out)
 	case "archive":
 		var source sourceEvidence
 		if err := decode(in, &source); err != nil {
@@ -125,7 +128,7 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(result)
 	default:
-		return errors.New("usage: rv benchmark archive|split|census|freeze|replay|scorecard")
+		return errors.New(usage)
 	}
 }
 
