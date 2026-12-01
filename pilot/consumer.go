@@ -20,7 +20,7 @@ func Collect(ctx context.Context, endpoint, revision string) (*ConsumerOutput, e
 		return nil, fmt.Errorf("unknown catalog consumer %q", revision)
 	}
 	result := &ConsumerOutput{ItemIDs: []string{}}
-	err := walkPages(ctx, endpoint, func(exchange Exchange, p page) bool {
+	err := walkPages(ctx, endpoint, nil, func(exchange Exchange, p page) bool {
 		result.RequestedCursors = append(result.RequestedCursors, exchange.Cursor)
 		result.ItemIDs = append(result.ItemIDs, p.Items...)
 		return revision != "storefront-original" || len(p.Items) > 0

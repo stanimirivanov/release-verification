@@ -14,19 +14,17 @@ import (
 )
 
 // Only stage the members used by Microcks, from an already validated bundle.
-func stageCatalogBundle(t *testing.T, bundle *catalogBundle) string {
-	t.Helper()
-	dir := t.TempDir()
+func stageCatalogBundle(dir string, bundle *catalogBundle) error {
 	names := []string{"catalog.openapi.yaml", "replay-metadata.yaml"}
 	for _, source := range bundle.manifest.Sources {
 		names = append(names, source.HAR)
 	}
 	for _, name := range names {
 		if err := os.WriteFile(filepath.Join(dir, name), bundle.files[name], 0600); err != nil {
-			t.Fatal(err)
+			return err
 		}
 	}
-	return dir
+	return nil
 }
 
 func TestPackagedReplay(t *testing.T) {
@@ -57,7 +55,10 @@ func TestPackagedReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := stageCatalogBundle(t, packaged)
+	dir := t.TempDir()
+	if err := stageCatalogBundle(dir, packaged); err != nil {
+		t.Fatal(err)
+	}
 	for i, capture := range packaged.captures {
 		t.Run("replay-"+capture.Variant, func(t *testing.T) {
 			ctx := t.Context()

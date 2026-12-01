@@ -84,9 +84,10 @@ func runLiveMatrix(t *testing.T) ([]livePair, map[string]string, [2]Capture) {
 			Expected:    []string{"B"},
 		}
 		for i, variant := range []string{"baseline", "candidate"} {
-			var attempt liveAttempt
+			attempt := liveAttempt{Provider: variant}
 			t.Run(revision+"/"+variant, func(t *testing.T) {
 				endpoint, sha := startProvider(t, t.Context(), variant)
+				attempt.ProviderSHA, attempt.Endpoint = sha, endpoint
 				if revision == "storefront-original" {
 					trace, err := Observe(t.Context(), endpoint)
 					if err != nil {
@@ -95,7 +96,6 @@ func runLiveMatrix(t *testing.T) ([]livePair, map[string]string, [2]Capture) {
 					assertSequence(t, variant, trace)
 					captures[i] = Capture{variant, sha, digest(contractBytes), trace}
 				}
-				attempt = liveAttempt{Provider: variant, ProviderSHA: sha, Endpoint: endpoint}
 				out, err := runConsumer(t.Context(), binary, endpoint)
 				if err != nil {
 					attempt.Error = err.Error()
@@ -135,7 +135,7 @@ func writeReport(t *testing.T, dir, name string, report any) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, name), append(data, '\n'), 0644); err != nil {
+	if err := writeArtifact(filepath.Join(dir, name), append(data, '\n')); err != nil {
 		t.Fatal(err)
 	}
 }
