@@ -148,6 +148,11 @@ func TestBenchmarkRunner(t *testing.T) {
 			retry.Outcome, retry.Output = "passed", "record"
 		}
 		attempts = append(attempts, retry)
+	case "continuation":
+		retry, interrupted := after, after
+		retry.ID = "retry"
+		interrupted.ID, interrupted.Outcome, interrupted.Output = "interrupted", "interrupted", nil
+		attempts = append(attempts, interrupted, retry)
 	case "other", "required", "setup", "unclassified":
 		attempts[1].Outcome, attempts[1].Output = "passed", "record"
 	case "interrupted":

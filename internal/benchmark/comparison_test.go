@@ -19,7 +19,7 @@ import (
 const fixtureProducerRevision = "1234567890abcdef1234567890abcdef12345678"
 
 func TestBenchmarkFreezeRejectsHoldoutArchive(t *testing.T) {
-	archives, split := comparisonCorpus(t)
+	archives, split, _ := comparisonCorpus(t)
 	var frozen json.RawMessage
 	err := runBenchmark(t, "freeze", map[string]any{"split": split, "archives": archives}, &frozen)
 	if err == nil || !strings.Contains(err.Error(), "holdout archive") {
@@ -27,7 +27,7 @@ func TestBenchmarkFreezeRejectsHoldoutArchive(t *testing.T) {
 	}
 }
 
-func comparisonCorpus(t *testing.T) ([]json.RawMessage, json.RawMessage) {
+func comparisonCorpus(t *testing.T) ([]json.RawMessage, json.RawMessage, []map[string]any) {
 	t.Helper()
 	dir := t.TempDir()
 	sha := func(c string) string { return strings.Repeat(c, 64) }
@@ -56,6 +56,7 @@ func comparisonCorpus(t *testing.T) ([]json.RawMessage, json.RawMessage) {
 	writeJSON(t, routePath, routes)
 	writeJSON(t, filepath.Join(dir, "index.json"), map[string]any{"version": 2, "publications": [][]registration.Receipt{receipts}})
 	var archives []json.RawMessage
+	var observed []map[string]any
 	for pr := 1; pr <= 5; pr++ {
 		input := live.Input{PR: registration.PullRequest{Number: pr, Head: fmt.Sprintf("%064x", pr)},
 			Base: sha("b"), BaselineSHA: sha("c"), CandidateSHA: sha("d")}
@@ -64,6 +65,12 @@ func comparisonCorpus(t *testing.T) ([]json.RawMessage, json.RawMessage) {
 			t.Fatal(err)
 		}
 		var reports []map[string]any
+		records := []map[string]any{{"kind": "setup", "recordID": "owner/setup", "environment": "fixture", "paidMilliseconds": 50}}
+		for selector, cost := range map[string]int{"full-control": 10, "declared-dependency": 5,
+			"shape-sampling": 5, "recent-failure": 5, "argus": 5} {
+			records = append(records, map[string]any{"kind": "selector", "recordID": "owner/selector/" + selector,
+				"selector": selector, "paidMilliseconds": cost})
+		}
 		for _, item := range pop.Obligations {
 			request := input
 			request.Identity, request.Scenario = item.Identity(), &scenario
@@ -71,7 +78,6 @@ func comparisonCorpus(t *testing.T) ([]json.RawMessage, json.RawMessage) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var costs []map[string]any
 			paid := 150
 			switch item.Registration.ID {
 			case "required", "setup":
@@ -80,10 +86,10 @@ func comparisonCorpus(t *testing.T) ([]json.RawMessage, json.RawMessage) {
 				paid = 75
 			}
 			for _, attempt := range report.Attempts {
-				costs = append(costs, map[string]any{"producer": attempt.Producer, "attemptID": attempt.ID,
-					"paidMilliseconds": paid, "source": "runner:cost-export"})
+				records = append(records, map[string]any{"kind": "attempt", "recordID": "owner/attempt/" + attempt.Producer + "/" + attempt.ID,
+					"producer": attempt.Producer, "attemptID": attempt.ID, "paidMilliseconds": paid})
 			}
-			reports = append(reports, map[string]any{"report": report, "runnerCosts": costs})
+			reports = append(reports, map[string]any{"report": report})
 		}
 		data := map[string]any{
 			"pullRequest": input.PR, "base": input.Base, "baselineSHA256": input.BaselineSHA, "candidateSHA256": input.CandidateSHA,
@@ -94,17 +100,32 @@ func comparisonCorpus(t *testing.T) ([]json.RawMessage, json.RawMessage) {
 		if err := runBenchmark(t, "archive", data, &archived); err != nil {
 			t.Fatal(err)
 		}
-		archives = append(archives, archived)
+		var reconciled struct {
+			Archive json.RawMessage
+			Costs   map[string]any
+			Gaps    []string
+		}
+		costImport := map[string]any{"archive": archived, "workflow": fixtureCostWorkflow, "workerClass": "linux-ci",
+			"export": map[string]any{"episode": benchmarkEpisodeID(t, archived), "workflow": fixtureCostWorkflow,
+				"workerClass": "linux-ci", "source": fixtureCostSource, "records": records}}
+		if err := runBenchmark(t, "import-costs", costImport, &reconciled); err != nil {
+			t.Fatal(err)
+		}
+		if len(reconciled.Gaps) != 0 {
+			t.Fatalf("complete comparison cost export left gaps: %v", reconciled.Gaps)
+		}
+		archives = append(archives, reconciled.Archive)
+		observed = append(observed, reconciled.Costs)
 	}
 	var split json.RawMessage
 	if err := runBenchmark(t, "split", map[string]any{"episodes": archives}, &split); err != nil {
 		t.Fatal(err)
 	}
-	return archives, split
+	return archives, split, observed
 }
 
 func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testing.T) {
-	archives, manifest := comparisonCorpus(t)
+	archives, manifest, observed := comparisonCorpus(t)
 	dir := t.TempDir()
 	binary := os.Getenv("RV_ARGUS_ORDERED_SCHEDULE")
 	if binary == "" {
@@ -160,10 +181,7 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 			"dependencyDecision": "eligible",
 		})
 		if i == 3 {
-			calibration = append(calibration, map[string]any{"episode": episode, "workerClass": "linux-ci", "source": "fixture:runner-bill",
-				"setupMilliseconds": map[string]int64{"fixture": 50}, "selectorMilliseconds": map[string]int64{
-					"full-control": 10, "declared-dependency": 5, "shape-sampling": 5, "recent-failure": 5, "argus": 5,
-				}})
+			calibration = append(calibration, observed[i])
 		}
 	}
 	input := map[string]any{"split": manifest, "archives": archives[:4], "policies": policies, "calibrationCosts": calibration,
@@ -252,11 +270,7 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 	}
 
 	baseDigest := fmt.Sprintf("%x", sha256.Sum256(baseline))
-	costs := map[string]any{}
-	for k, v := range calibration[0] {
-		costs[k] = v
-	}
-	costs["episode"] = freeze.Schedules[1].Episode
+	costs := observed[4]
 	var replay struct {
 		FullControl struct{ PaidMilliseconds int64 }
 		Arms        []struct {
@@ -332,10 +346,7 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 					if test.key == "" {
 						report[test.field] = test.value
 					} else {
-						amounts := map[string]any{}
-						for name, cost := range costs[test.field].(map[string]int64) {
-							amounts[name] = cost
-						}
+						amounts := maps.Clone(costs[test.field].(map[string]any))
 						if test.omit {
 							delete(amounts, test.key)
 						} else {

@@ -29,6 +29,42 @@ go build -o /tmp/rv ./cmd/rv
 jq -s '{episodes: .}' archives/*.json | /tmp/rv benchmark split > split.json
 ```
 
+## Import paid costs from the paired-control workflow
+
+Use the original M2 archive and the export from the owner of the authorized paired-control workflow. Keep the final live reports, the original CI billing or metering receipt, the workflow run and retry references, and the mapping from original record IDs to M2 attempts in the same restricted evidence store. Hash the original receipt bytes and use that digest as the export's `source`. Use the workflow and worker class from the reviewed CI configuration as the expected values when importing.
+
+The owner export has `episode`, `workflow`, `workerClass`, `source`, and `records`. For an archive containing one episode, find its ID in `split.json` with `jq -er '.groups[0].episodes[0].id' split.json`. Find attempt identities with the following command and reconcile them against the original CI records. A retry or interrupted attempt with its own attempt identity has its own cost record.
+
+```sh
+jq -r '.checks[].report.attempts[]? | [.producer, .attemptID, .side, .outcome] | @tsv' archive.json
+```
+
+| Record kind | Required target fields |
+| --- | --- |
+| `attempt` | `producer` and `attemptID` from the final M2 report. |
+| `setup` | `environment` from the eligible checks. Export setup once per distinct pinned environment. |
+| `selector` | `selector` is one of `declared-dependency`, `shape-sampling`, `recent-failure`, `argus`, or `full-control`. |
+
+Each record has a unique `recordID`, its `kind`, the target fields above, and an integer `paidMilliseconds` from the source. If the record ID differs from the original owner receipt's line or job ID, retain that original identity in `sourceRecordID`. For example, an explicitly billed zero for an identified job can support zero for each known component in that job. Give each component its own `recordID` and use the same `sourceRecordID` for the job. A shared receipt with a positive total needs individual attributable costs from the owner. For an aggregate the owner cannot allocate, retain the receipt and leave affected components without an amount. Use `null` or omit the amount for a known record without a measured cost. Use `0` for a supported measured zero. Job elapsed duration and estimated check cost are separate measurements.
+
+Set `WORKFLOW` and `WORKER_CLASS` to the reviewed values. In the private evidence directory, verify the normalized export's source against the original receipt before importing.
+
+```sh
+set -eu
+umask 077
+source="sha256:$(sha256sum owner-cost-receipt.json | cut -d' ' -f1)"
+jq -e --arg source "$source" '.source == $source' owner-cost-export.json >/dev/null
+jq -n --arg workflow "$WORKFLOW" --arg workerClass "$WORKER_CLASS" \
+  --slurpfile archive archive.json --slurpfile export owner-cost-export.json \
+  '{archive:$archive[0],workflow:$workflow,workerClass:$workerClass,export:$export[0]}' |
+  /tmp/rv benchmark import-costs > cost-import.json
+jq '.archive' cost-import.json > archive-with-costs.json
+jq '.costs' cost-import.json > paid-costs.json
+jq '.gaps' cost-import.json
+```
+
+The importer checks episode, workflow and worker class, rejects duplicate or unmatchable attribution, and leaves missing amounts visible in `gaps`. It retains the normalized export for reconciliation and the original M2 findings in the updated archive. Use the original costless M2 archive for any rerun. `archive-with-costs.json` is the input to the usual split process and `paid-costs.json` supplies the paid overhead in the [benchmark comparison](benchmark-comparison.md). Keep the original archive alongside those outputs. A qualification archive retains its pilot cohort and any incomplete control. A measured zero supplies cost evidence but yields no finite findings-per-paid-minute rate on its own.
+
 ## Freeze the split
 
 Keep all consecutive eligible revisions in the census, including controls that were incomplete. Supply known lineage links before generating the split. Transitive links and repeated revisions share one group. Groups containing mixed cohorts are excluded from natural scoring. Known M1–M3 pilots and seeded faults remain in their recorded qualification and stress cohorts.
