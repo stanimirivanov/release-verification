@@ -10,19 +10,31 @@ An operator provisions the `staging-replay` GitHub environment and sets
 `main`. Keep the signing keys with their respective owners. [Staging review and
 approval commands](../README.md#review-and-approve-a-staging-bundle)
 
-The publisher uploads an artifact named `approved-staging-replay` in a
-Release Verification workflow run. At the root of the artifact, include:
+After both owners sign, place these five files in `APPROVED_DIR`:
 
 - `bundle.json` with the exact accepted bundle bytes.
 - `review.json` with the exact review document signed by both owners.
 - `perfeng.sig` and `argus.sig` with the corresponding detached signatures.
 - `argus-catalog` with the exact pinned runner executable.
 
-Dispatch **Consumer staging replay** on `main` with that workflow run ID and
-the approved bundle SHA-256. The workflow loads the trusted public keys from
-the environment, verifies both signatures, and runs all four offline cases.
-The `consumer-staging-result` artifact records replay status and the
-signer identities. A new bundle digest needs a new signed review.
+Publish these sanitized files as assets on a dedicated, digest-addressed
+prerelease. Set `BUNDLE_SHA256` to the approved digest. Keep the signer keys and
+any capture inputs out of the release.
+
+```sh
+gh release create "staging-replay-$BUNDLE_SHA256" \
+  "$APPROVED_DIR/bundle.json" "$APPROVED_DIR/review.json" \
+  "$APPROVED_DIR/perfeng.sig" "$APPROVED_DIR/argus.sig" "$APPROVED_DIR/argus-catalog" \
+  --repo stanimirivanov/release-verification --target main --prerelease --latest=false \
+  --title "Approved staging replay $BUNDLE_SHA256" --notes "Approved Perfeng staging replay."
+```
+
+Dispatch **Consumer staging replay** on `main` with the approved bundle
+SHA-256. The workflow fetches the corresponding release assets, loads the
+trusted public keys from the environment, verifies both signatures, and runs
+all four offline cases. The `consumer-staging-result` artifact records replay
+status and signer identities. A new bundle digest needs a new signed review
+and prerelease.
 
 Other consumer CI systems can use the same entry point on a Linux host with
 Docker, Go's built `rv` executable, OpenSSH and `jq`. Provide the trusted

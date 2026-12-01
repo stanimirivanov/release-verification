@@ -3,10 +3,6 @@ name: Consumer staging replay
 on:
   workflow_dispatch:
     inputs:
-      producer_run:
-        description: Workflow run that contains the approved-staging-replay artifact
-        required: true
-        type: string
       bundle_sha256:
         description: Exact SHA-256 approved by the Argus assertion owner
         required: true
@@ -14,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 env:
   CGO_ENABLED: "0"
@@ -26,6 +21,10 @@ jobs:
     runs-on: ubuntu-24.04
     environment: staging-replay
     steps:
+      - name: Initialize incomplete result
+        run: |
+          printf '%s\n' '{"status":"incomplete","stage":"artifact preparation"}' \
+            > "$RUNNER_TEMP/staging-replay-result.json"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
@@ -35,12 +34,14 @@ jobs:
       - name: Fetch approved staging replay artifact
         env:
           GH_TOKEN: ${{ github.token }}
-          PRODUCER_RUN: ${{ inputs.producer_run }}
+          EXPECTED_SHA: ${{ inputs.bundle_sha256 }}
         run: |
           set -euo pipefail
-          [[ $PRODUCER_RUN =~ ^[1-9][0-9]*$ ]]
-          gh run download "$PRODUCER_RUN" --repo "$GITHUB_REPOSITORY" \
-            --name approved-staging-replay --dir "$RUNNER_TEMP/staging-replay"
+          [[ $EXPECTED_SHA =~ ^[0-9a-f]{64}$ ]]
+          gh release download "staging-replay-$EXPECTED_SHA" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/staging-replay" \
+            --pattern bundle.json --pattern review.json --pattern perfeng.sig \
+            --pattern argus.sig --pattern argus-catalog
       - name: Verify approvals and replay with providers offline
         env:
           EXPECTED_SHA: ${{ inputs.bundle_sha256 }}
@@ -62,4 +63,4 @@ jobs:
         with:
           name: consumer-staging-result
           path: ${{ runner.temp }}/staging-replay-result.json
-          if-no-files-found: ignore
+          if-no-files-found: error
