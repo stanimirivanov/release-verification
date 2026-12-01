@@ -7,6 +7,7 @@ Start with the [project proposal](docs/proposal.md) and [implementation plan](do
 The [documentation map](docs/README.md) covers architecture, terminology and decisions. See [contributing](CONTRIBUTING.md) for the project workflow.
 
 See [consumer registration](docs/registration.md) to publish a reviewed obligation and discover it for a provider PR. The [provider report](docs/registration.md#publish-the-provider-pr-summary-and-web-detail) shows confirmed consumer impact while other checks are still running.
+The [M4 benchmark archive](docs/benchmark-archive.md) qualifies the full paired-control population and records the chronological split.
 
 ## Verify the pilot providers
 

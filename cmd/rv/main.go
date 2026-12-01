@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/stanimirivanov/release-verification/internal/assessment"
+	"github.com/stanimirivanov/release-verification/internal/benchmark"
 	"github.com/stanimirivanov/release-verification/internal/filestate"
 	"github.com/stanimirivanov/release-verification/internal/live"
 	"github.com/stanimirivanov/release-verification/internal/registration"
@@ -18,7 +19,7 @@ import (
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: rv assess|live|registration|compare|replay|replay-case|package-staging|replay-staging|reduce-staging|review-staging|replay-approved-staging [flags]")
+		return fmt.Errorf("usage: rv assess|live|registration|benchmark|compare|replay|replay-case|package-staging|replay-staging|reduce-staging|review-staging|replay-approved-staging [flags]")
 	}
 	if args[0] == "replay-approved-staging" {
 		return replay.RunApprovedStaging(args[1:])
@@ -37,6 +38,9 @@ func run(args []string) error {
 	}
 	if args[0] == "replay-case" {
 		return replay.Run(args[1:])
+	}
+	if args[0] == "benchmark" {
+		return benchmark.Run(args[1:], os.Stdin, os.Stdout)
 	}
 	if args[0] == "assess" {
 		return assessment.Run(args[1:], os.Stdin, os.Stdout)

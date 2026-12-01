@@ -2,6 +2,7 @@
 package live
 
 import (
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
@@ -47,6 +48,9 @@ type Attempt struct {
 	Output      any               `json:"output"`
 }
 
+// NewlyExposedFailure is the paired finding when only the candidate fails.
+const NewlyExposedFailure = "newly exposed failure"
+
 type Report struct {
 	Transport string    `json:"transportIssue,omitempty"`
 	Request   Request   `json:"request"`
@@ -56,10 +60,16 @@ type Report struct {
 }
 
 func compare(req Request, attempts []Attempt) Report {
+	report, _ := examine(req, attempts)
+	return report
+}
+
+func examine(req Request, attempts []Attempt) (Report, string) {
 	r := Report{Request: req, Attempts: []Attempt{}, Finding: "unresolved"}
 	// Keep each distinct delivery as evidence, including both versions of a conflict.
 	seen := make(map[[2]string][]Attempt)
 	conflict := false
+	var contradiction string
 	completed := make(map[string]Attempt)
 	for _, a := range attempts {
 		key := [2]string{a.Producer, a.ID}
@@ -90,18 +100,21 @@ func compare(req Request, attempts []Attempt) Report {
 		}
 		if req.Scenario != nil && (!reflect.DeepEqual(a.Config, req.Scenario.Config) || !reflect.DeepEqual(a.Start, req.Scenario.Start)) {
 			r.Reason = "observations do not match requested scenario"
+			contradiction = r.Reason
 			continue
 		}
 		if prev, ok := completed[a.Side]; ok && (prev.Outcome != a.Outcome || !reflect.DeepEqual(prev.Output, a.Output) || !sameContext(prev, a)) {
 			r.Reason = "completed retries disagree"
+			contradiction = r.Reason
 		}
 		completed[a.Side] = a
 	}
 	if conflict {
 		r.Reason = "conflicting observations for one attempt identity"
+		contradiction = r.Reason
 	}
 	if r.Reason != "" {
-		return r
+		return r, contradiction
 	}
 	before, b := completed["baseline"]
 	after, c := completed["candidate"]
@@ -110,18 +123,55 @@ func compare(req Request, attempts []Attempt) Report {
 		r.Reason = "missing completed live attempt"
 	case !sameContext(before, after):
 		r.Reason = "configuration or starting conditions differ"
+		contradiction = r.Reason
 	case before.Outcome == "passed" && after.Outcome == "passed":
 		r.Finding = "passed"
 	case before.Outcome == "passed":
-		r.Finding = "newly exposed failure"
+		r.Finding = NewlyExposedFailure
 	case after.Outcome == "passed":
 		r.Finding = "recovered"
 	default:
 		r.Finding = "baseline failure"
 	}
-	return r
+	return r, contradiction
 }
 
 func sameContext(a, b Attempt) bool {
 	return reflect.DeepEqual(a.Config, b.Config) && reflect.DeepEqual(a.Start, b.Start)
+}
+
+// ReviewResult retains the checked M2 report and information the benchmark
+// uses to distinguish contradictory evidence and reproducible failures.
+type ReviewResult struct {
+	Report            Report
+	Contradiction     string
+	CandidateFailures int
+}
+
+// Review validates a retained report against independent episode inputs and
+// re-evaluates its observations with the M2 paired comparison rules.
+func Review(report Report, input Input, receipt registration.Receipt, snapshot string, scenario Scenario) (ReviewResult, error) {
+	input.Scenario = report.Request.Scenario
+	if !reflect.DeepEqual(makeRequest(input, receipt, snapshot), report.Request) {
+		return ReviewResult{}, errors.New("M2 report request does not match the pinned episode and registration")
+	}
+	if input.Scenario != nil && !reflect.DeepEqual(*input.Scenario, scenario) {
+		return ReviewResult{}, errors.New("M2 report requested a different scenario")
+	}
+	// Historical reports may omit the requested scenario. Check their actual
+	// settings against the pinned archive scenario without changing the ID.
+	req := report.Request
+	req.Scenario = &scenario
+	rechecked, contradiction := examine(req, report.Attempts)
+	rechecked.Request = report.Request
+	rechecked.Transport = report.Transport
+	result := ReviewResult{Report: rechecked, Contradiction: contradiction}
+	if rechecked.Finding == NewlyExposedFailure {
+		for _, attempt := range rechecked.Attempts {
+			if attempt.Side == "candidate" && attempt.Outcome == "failed" {
+				result.CandidateFailures++
+			}
+		}
+	}
+	return result, nil
 }

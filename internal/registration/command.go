@@ -28,6 +28,27 @@ type Snapshot struct {
 	Obligations []Obligation `json:"obligations"`
 }
 
+func (pr PullRequest) valid() bool {
+	return pr.Number > 0 && revision.MatchString(pr.Head) && (pr.Capability == "" || name.MatchString(pr.Capability))
+}
+
+func (s Snapshot) validTarget() bool {
+	return repo.MatchString(s.Provider) && name.MatchString(s.Target)
+}
+
+func (s Snapshot) includes(r Registration) bool {
+	return r.Provider == s.Provider && r.Target == s.Target &&
+		(s.PR.Capability == "" || r.Capability == "" || r.Capability == s.PR.Capability)
+}
+
+func (s Snapshot) revision() (string, error) {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return "", err
+	}
+	return digest(data), nil
+}
+
 func discover(data []byte, store, provider, target string) (any, error) {
 	var pr PullRequest
 	if err := decode(data, &pr); err != nil {
@@ -49,25 +70,24 @@ func Pin(store, provider, target string, pr PullRequest) (Population, error) {
 // PinAt replays through a particular acknowledged publication. A negative
 // cursor selects the latest population; retries append no journal entry.
 func PinAt(store, provider, target string, pr PullRequest, cursor int) (Population, error) {
-	if pr.Number <= 0 || !revision.MatchString(pr.Head) || (pr.Capability != "" && !name.MatchString(pr.Capability)) {
+	if !pr.valid() {
 		return Population{}, errors.New("expected a positive PR number, immutable head and optional capability")
 	}
-	if !repo.MatchString(provider) || !name.MatchString(target) {
+	s := Snapshot{provider, target, pr, "unknown", []Obligation{}}
+	if !s.validTarget() {
 		return Population{}, errors.New("invalid provider or target")
 	}
 	history, err := load(store)
 	if err != nil {
 		return Population{}, err
 	}
-	s := Snapshot{provider, target, pr, "unknown", []Obligation{}}
 	if cursor >= 0 && cursor < len(history.Publications) {
 		history.Publications = history.Publications[:cursor]
 	}
 	index := history.current()
 	var keys []string
 	for key, item := range index {
-		r := item.Registration
-		if !item.Retired && r.Provider == provider && r.Target == target && (pr.Capability == "" || r.Capability == "" || r.Capability == pr.Capability) {
+		if !item.Retired && s.includes(item.Registration) {
 			keys = append(keys, key)
 		}
 	}
@@ -78,11 +98,11 @@ func PinAt(store, provider, target string, pr PullRequest, cursor int) (Populati
 	if len(keys) > 0 {
 		s.Impact = "unverified"
 	}
-	encoded, err := json.Marshal(s)
+	rev, err := s.revision()
 	if err != nil {
 		return Population{}, err
 	}
-	return Population{Cursor: len(history.Publications), SnapshotRevision: digest(encoded), Snapshot: s}, nil
+	return Population{Cursor: len(history.Publications), SnapshotRevision: rev, Snapshot: s}, nil
 }
 
 // Lookup returns an in-scope receipt and the population revision it was selected from.
@@ -153,4 +173,32 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	return json.NewEncoder(out).Encode(result)
+}
+
+// Verify checks that a retained discovery snapshot has its original content
+// and includes only receipts in the stated PR scope.
+func (p Population) Verify() error {
+	if !p.validTarget() || !p.PR.valid() {
+		return errors.New("invalid PR discovery snapshot scope")
+	}
+	rev, err := p.revision()
+	if err != nil {
+		return err
+	}
+	if rev != p.SnapshotRevision {
+		return errors.New("source snapshot revision does not match its content")
+	}
+	previous := ""
+	for _, item := range p.Obligations {
+		r := item.Registration
+		id := item.Identity()
+		if item.Retired || id <= previous || !p.includes(r) {
+			return fmt.Errorf("invalid or out-of-scope source snapshot registration %q", id)
+		}
+		if err := r.validate(); err != nil || len(item.Revision) != 64 || !revision.MatchString(item.Revision) {
+			return fmt.Errorf("invalid source snapshot registration %q", id)
+		}
+		previous = id
+	}
+	return nil
 }
