@@ -78,9 +78,9 @@ func observe(ctx context.Context, image, contract string, seed fixture) (out con
 		return out, err
 	}
 	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		cleanup, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		resultErr = errors.Join(resultErr, mc.Terminate(cleanup))
+		resultErr = errors.Join(resultErr, mc.Terminate(cleanup, testcontainers.StopTimeout(2*time.Second)))
 	}()
 	observed, err := mc.Inspect(ctx)
 	if err != nil {
