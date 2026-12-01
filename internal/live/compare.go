@@ -48,6 +48,9 @@ type Attempt struct {
 	Output      any               `json:"output"`
 }
 
+// NewlyExposedFailure is the paired finding when only the candidate fails.
+const NewlyExposedFailure = "newly exposed failure"
+
 type Report struct {
 	Transport string    `json:"transportIssue,omitempty"`
 	Request   Request   `json:"request"`
@@ -124,7 +127,7 @@ func examine(req Request, attempts []Attempt) (Report, string) {
 	case before.Outcome == "passed" && after.Outcome == "passed":
 		r.Finding = "passed"
 	case before.Outcome == "passed":
-		r.Finding = "newly exposed failure"
+		r.Finding = NewlyExposedFailure
 	case after.Outcome == "passed":
 		r.Finding = "recovered"
 	default:
@@ -163,7 +166,7 @@ func Review(report Report, input Input, receipt registration.Receipt, snapshot s
 	rechecked.Request = report.Request
 	rechecked.Transport = report.Transport
 	result := ReviewResult{Report: rechecked, Contradiction: contradiction}
-	if rechecked.Finding == "newly exposed failure" {
+	if rechecked.Finding == NewlyExposedFailure {
 		for _, attempt := range rechecked.Attempts {
 			if attempt.Side == "candidate" && attempt.Outcome == "failed" {
 				result.CandidateFailures++

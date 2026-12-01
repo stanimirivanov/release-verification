@@ -79,7 +79,7 @@ type archive struct {
 
 func Run(args []string, in io.Reader, out io.Writer) error {
 	if len(args) != 1 {
-		return errors.New("usage: rv benchmark archive|split")
+		return errors.New("usage: rv benchmark archive|split|census")
 	}
 	switch args[0] {
 	case "archive":
@@ -104,8 +104,21 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		return json.NewEncoder(out).Encode(result)
+	case "census":
+		var source struct {
+			Episodes []archive     `json:"episodes"`
+			Split    splitManifest `json:"split"`
+		}
+		if err := decode(in, &source); err != nil {
+			return err
+		}
+		result, err := holdoutCensus(source.Split, source.Episodes)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(out).Encode(result)
 	default:
-		return errors.New("usage: rv benchmark archive|split")
+		return errors.New("usage: rv benchmark archive|split|census")
 	}
 }
 
@@ -272,7 +285,7 @@ func archiveCheck(source sourceEvidence, receipt registration.Receipt, check che
 		row.Exclusions = append(row.Exclusions, review.Contradiction)
 	case review.Report.Finding == "unresolved":
 		row.Exclusions = append(row.Exclusions, review.Report.Reason)
-	case review.Report.Finding == "newly exposed failure" && review.CandidateFailures < 2:
+	case review.Report.Finding == live.NewlyExposedFailure && review.CandidateFailures < 2:
 		row.Exclusions = append(row.Exclusions, "candidate assertion failure lacks an agreeing repeat")
 	default:
 		row.Finding = review.Report.Finding

@@ -15,24 +15,24 @@ import (
 func TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls(t *testing.T) {
 	dir := t.TempDir()
 	sha := func(c string) string { return strings.Repeat(c, 64) }
-	receipt := registration.Receipt{Revision: sha("e"), Registration: registration.Registration{
-		ID: "break", Owner: "consumer-owner", Provider: "source/provider", Target: "integration",
-		Consumer: "team/consumer", ConsumerRevision: sha("a"), Assertion: "retrieves seeded record",
-		AssertionRevision: sha("b"), Runner: "break",
-		Disclosure: registration.Disclosure{Audience: []string{"benchmark-owner"}, Fields: []string{"outcome"}},
-	}}
-	writeJSON(t, filepath.Join(dir, "index.json"), map[string]any{"version": 2, "publications": [][]registration.Receipt{{receipt}}})
-	routes := filepath.Join(dir, "routes.json")
-	writeJSON(t, routes, []map[string]any{{
-		"owner": "consumer-owner", "consumer": "team/consumer", "runner": "break",
-		"command": []string{os.Args[0], "-test.run=^TestBenchmarkRunner$", "--", "break"},
-	}})
-	archiveEpisode := func(pr, enrolled, completed int, cohort string, linked ...map[string]any) json.RawMessage {
+	archiveEpisodeWithPins := func(pr, enrolled, completed int, cohort, baseline, provider, consumer string, linked ...map[string]any) json.RawMessage {
 		t.Helper()
+		receipt := registration.Receipt{Revision: sha("e"), Registration: registration.Registration{
+			ID: "break", Owner: "consumer-owner", Provider: provider, Target: "integration",
+			Consumer: consumer, ConsumerRevision: sha("a"), Assertion: "retrieves seeded record",
+			AssertionRevision: sha("b"), Runner: "break",
+			Disclosure: registration.Disclosure{Audience: []string{"benchmark-owner"}, Fields: []string{"outcome"}},
+		}}
+		writeJSON(t, filepath.Join(dir, "index.json"), map[string]any{"version": 2, "publications": [][]registration.Receipt{{receipt}}})
+		routes := filepath.Join(dir, "routes.json")
+		writeJSON(t, routes, []map[string]any{{
+			"owner": "consumer-owner", "consumer": consumer, "runner": "break",
+			"command": []string{os.Args[0], "-test.run=^TestBenchmarkRunner$", "--", "break"},
+		}})
 		s := live.Scenario{Config: map[string]string{}, Start: map[string]string{"seed": "known"}}
 		in := live.Input{PR: registration.PullRequest{Number: pr, Head: fmt.Sprintf("%064x", enrolled)}, Base: sha("b"),
-			BaselineSHA: sha("c"), CandidateSHA: sha("d"), Identity: receipt.Identity(), Scenario: &s}
-		pop, err := registration.Pin(dir, "source/provider", "integration", in.PR)
+			BaselineSHA: baseline, CandidateSHA: sha("d"), Identity: receipt.Identity(), Scenario: &s}
+		pop, err := registration.Pin(dir, provider, "integration", in.PR)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,6 +59,10 @@ func TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls(t *testing.T) {
 		}
 		return archived
 	}
+	archiveEpisode := func(pr, enrolled, completed int, cohort string, linked ...map[string]any) json.RawMessage {
+		t.Helper()
+		return archiveEpisodeWithPins(pr, enrolled, completed, cohort, sha("c"), "source/provider", "team/consumer", linked...)
+	}
 	episodes := []json.RawMessage{
 		archiveEpisode(1, 1, 2, "natural"),
 		archiveEpisode(2, 2, 3, "natural"),
@@ -67,6 +71,8 @@ func TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls(t *testing.T) {
 		archiveEpisode(99, 7, 9, "natural", map[string]any{"provider": "source/provider", "number": 1}),
 		archiveEpisode(4, 8, 12, "natural"),
 		archiveEpisode(5, 12, 13, "natural"),
+		archiveEpisodeWithPins(5, 12, 13, "natural", sha("f"), "source/provider", "team/consumer"),
+		archiveEpisodeWithPins(5, 13, 14, "natural", sha("c"), "Source/Provider", "Team/Consumer"),
 		archiveEpisode(40, 4, 5, "pilot"),
 		archiveEpisode(41, 5, 6, "seeded"),
 	}
@@ -79,14 +85,17 @@ func TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls(t *testing.T) {
 				History []string
 			}
 		}
-		Census struct {
-			CompleteHoldoutGroups  int
-			ConfirmedHoldoutGroups int
-			CompleteGroupGap       int
-			ConfirmedGroupGap      int
+	}
+	var frozen json.RawMessage
+	if err := runBenchmark(t, "split", map[string]any{"episodes": episodes}, &frozen); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"confirmedBreak", "census", "finding", "confirmedHoldoutGroups"} {
+		if strings.Contains(string(frozen), `"`+field+`"`) {
+			t.Fatalf("split leaks %q before the freeze", field)
 		}
 	}
-	if err := runBenchmark(t, "split", map[string]any{"episodes": episodes}, &manifest); err != nil {
+	if err := json.Unmarshal(frozen, &manifest); err != nil {
 		t.Fatal(err)
 	}
 	splits := make(map[string]string)
@@ -98,6 +107,9 @@ func TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls(t *testing.T) {
 				t.Fatalf("revisions and backport did not stay together: %+v", group)
 			}
 		case "source/provider#5":
+			if len(group.Episodes) != 3 || group.Episodes[0].ID == group.Episodes[1].ID {
+				t.Fatalf("same-head rebuild should be a separate episode in the same PR group: %+v", group.Episodes)
+			}
 			if history := group.Episodes[0].History; len(history) != 4 {
 				t.Fatalf("history must exclude controls on/after cutoff and both non-natural cohorts: %v", history)
 			}
@@ -107,7 +119,27 @@ func TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls(t *testing.T) {
 		splits["source/provider#5"] != "holdout" || splits["source/provider#40"] != "pilot" || splits["source/provider#41"] != "seeded" {
 		t.Fatalf("unexpected group split: %v", splits)
 	}
-	census := manifest.Census
+	var census struct {
+		CompleteHoldoutGroups  int
+		ConfirmedHoldoutGroups int
+		CompleteGroupGap       int
+		ConfirmedGroupGap      int
+		HoldoutPairs           []string
+		PairGap                int
+	}
+	if err := runBenchmark(t, "census", map[string]any{"episodes": episodes, "split": frozen}, &census); err != nil {
+		t.Fatal(err)
+	}
+	if err := runBenchmark(t, "census", map[string]any{"episodes": episodes[1:], "split": frozen}, &census); err == nil {
+		t.Fatal("census accepted archives that do not match the frozen split")
+	}
+	duplicates := append(append([]json.RawMessage{}, episodes...), episodes[0])
+	if err := runBenchmark(t, "split", map[string]any{"episodes": duplicates}, &frozen); err == nil {
+		t.Fatal("split accepted a duplicate episode")
+	}
+	if len(census.HoldoutPairs) != 1 || census.HoldoutPairs[0] != "source/provider → team/consumer" || census.PairGap != 1 {
+		t.Fatalf("expected one observed pair regardless of GitHub repository casing: %+v", census)
+	}
 	if census.CompleteHoldoutGroups != 1 || census.ConfirmedHoldoutGroups != 1 || census.CompleteGroupGap != 49 || census.ConfirmedGroupGap != 19 {
 		t.Fatalf("unexpected target census: %+v", census)
 	}

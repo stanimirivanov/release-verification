@@ -4,12 +4,16 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/stanimirivanov/release-verification/internal/live"
 )
 
 type census struct {
@@ -24,7 +28,6 @@ type census struct {
 type splitManifest struct {
 	Version int     `json:"version"`
 	Groups  []group `json:"groups"`
-	Census  census  `json:"census"`
 }
 
 type group struct {
@@ -35,15 +38,14 @@ type group struct {
 }
 
 type episode struct {
-	ID             string     `json:"id"`
-	ArchiveSHA256  string     `json:"archiveSHA256"`
-	Cohort         string     `json:"cohort"`
-	FeatureCutoff  time.Time  `json:"featureCutoff"`
-	CompletedAt    *time.Time `json:"completedAt,omitempty"`
-	Pairs          []string   `json:"pairs"`
-	ConfirmedBreak bool       `json:"confirmedBreak"`
-	Exclusions     []string   `json:"exclusions"`
-	History        []string   `json:"history"`
+	ID            string     `json:"id"`
+	ArchiveSHA256 string     `json:"archiveSHA256"`
+	Cohort        string     `json:"cohort"`
+	FeatureCutoff time.Time  `json:"featureCutoff"`
+	CompletedAt   *time.Time `json:"completedAt,omitempty"`
+	Pairs         []string   `json:"pairs"`
+	Exclusions    []string   `json:"exclusions"`
+	History       []string   `json:"history"`
 }
 
 var repoName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*$`)
@@ -140,13 +142,18 @@ func buildSplit(archives []archive) (splitManifest, error) {
 			e.History = precedingControls(result.Groups[:i], e.FeatureCutoff)
 		}
 	}
-	result.Census = holdoutCensus(result.Groups)
 	return result, nil
 }
 
-func reviewArchive(a archive) (episode, error) {
+func episodeID(a archive) string {
 	pr := pullRequest{a.Snapshot.Provider, a.PR.Number}.key()
-	id := strings.Join([]string{pr, a.PR.Head, a.Snapshot.Target, a.Snapshot.SnapshotRevision}, "/")
+	return strings.Join([]string{
+		pr, a.PR.Head, a.Base, a.BaselineSHA, a.CandidateSHA, a.Snapshot.Target, a.Snapshot.SnapshotRevision,
+	}, "/")
+}
+
+func reviewArchive(a archive) (episode, error) {
+	id := episodeID(a)
 	source := sourceEvidence{enrollment: a.enrollment}
 	for _, row := range a.Checks {
 		if row.Report != nil {
@@ -173,9 +180,8 @@ func reviewArchive(a archive) (episode, error) {
 		Exclusions: a.Exclusions, History: []string{},
 	}
 	pairs := make(map[string]bool)
-	for i, item := range a.Snapshot.Obligations {
-		pairs[a.Snapshot.Provider+" → "+item.Registration.Consumer] = true
-		e.ConfirmedBreak = e.ConfirmedBreak || a.Checks[i].Finding == "newly exposed failure"
+	for _, item := range a.Snapshot.Obligations {
+		pairs[strings.ToLower(a.Snapshot.Provider)+" → "+strings.ToLower(item.Registration.Consumer)] = true
 	}
 	e.Pairs = slices.Sorted(maps.Keys(pairs))
 	return e, nil
@@ -223,17 +229,31 @@ func precedingControls(groups []group, cutoff time.Time) []string {
 	return history
 }
 
-func holdoutCensus(groups []group) census {
+func holdoutCensus(frozen splitManifest, archives []archive) (census, error) {
+	reviewed, err := buildSplit(archives)
+	if err != nil {
+		return census{}, err
+	}
+	if !reflect.DeepEqual(frozen, reviewed) {
+		return census{}, errors.New("archives do not match the frozen split")
+	}
+	byID := make(map[string]archive, len(archives))
+	for _, a := range archives {
+		byID[episodeID(a)] = a
+	}
+
 	var result census
 	pairs := map[string]bool{}
-	for _, g := range groups {
+	for _, g := range frozen.Groups {
 		if g.Split != "holdout" {
 			continue
 		}
 		result.CompleteHoldoutGroups++
 		confirmed := false
 		for _, e := range g.Episodes {
-			confirmed = confirmed || e.ConfirmedBreak
+			confirmed = confirmed || slices.ContainsFunc(byID[e.ID].Checks, func(check archivedCheck) bool {
+				return check.Finding == live.NewlyExposedFailure
+			})
 			for _, pair := range e.Pairs {
 				pairs[pair] = true
 			}
@@ -246,5 +266,5 @@ func holdoutCensus(groups []group) census {
 	result.CompleteGroupGap = max(0, 50-result.CompleteHoldoutGroups)
 	result.ConfirmedGroupGap = max(0, 20-result.ConfirmedHoldoutGroups)
 	result.PairGap = max(0, 2-len(result.HoldoutPairs))
-	return result
+	return result, nil
 }
