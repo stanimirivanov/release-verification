@@ -20,7 +20,7 @@ import signal
 import subprocess
 import tempfile
 from time import monotonic, sleep
-from urllib.parse import quote
+from urllib.parse import parse_qsl
 import uuid
 
 
@@ -75,7 +75,8 @@ def instant(value):
     return datetime.fromisoformat(value[:19] + "+00:00"), fractional.ljust(9, "0")
 
 
-def sanitize_page(page, approved_items, *, declared_pages=1, index=0, cursor=None, next_cursor=None):
+def sanitize_page(page, approved_items, *, declared_pages=1, index=0, cursor=None, next_cursor=None,
+                  paired_control=False):
     """Keep the original page claim, approved resources and freshness window."""
     snapshot = page["snapshot"]
     reference = snapshot["reference"]
@@ -98,7 +99,7 @@ def sanitize_page(page, approved_items, *, declared_pages=1, index=0, cursor=Non
             "generatedAt": generated_at,
             "validUntil": valid_until,
             "complete": True,
-            "totalItems": count if declared_pages == 1 else len(approved_items),
+            "totalItems": count if declared_pages == 1 and not paired_control else len(approved_items),
             "totalPages": declared_pages,
         },
         "page": {"index": index, "cursor": cursor, "nextCursor": next_cursor},
@@ -109,6 +110,8 @@ def sanitize_page(page, approved_items, *, declared_pages=1, index=0, cursor=Non
         # A truncated catalog is rejected before Argus checks its digest. The
         # observed resource prefix must therefore match the synthetic seed.
         raise CaptureError("unexpected multi-page catalog evidence")
+    if paired_control and (result != expected or len(page["items"]) != len(approved_items)):
+        raise CaptureError("unexpected paired control catalog evidence")
     result["snapshot"]["reference"]["id"] = "staging-catalog"
     if cursor is not None:
         result["page"]["cursor"] = f"page-{index}"
@@ -156,14 +159,26 @@ class CatalogRecorder:
         self.selected = None
         self.exchanges = []
         self.next_cursor = None
+        self.seen_cursors = set()
         self.snapshot_id = None
         self.invalid = False
         self.task = None
 
     def accepts(self, method, path, body, auth):
-        route = ROUTE if self.next_cursor is None else f"{ROUTE}?cursor={quote(self.next_cursor, safe='')}"
-        return (method == "GET" and path == route and body == b"" and len(auth) == 1
-                and hmac.compare_digest(auth[0].encode(errors="surrogateescape"), self.token.encode()))
+        if (method != "GET" or body != b"" or len(auth) != 1
+                or not hmac.compare_digest(auth[0].encode(errors="surrogateescape"), self.token.encode())):
+            return False
+        if self.next_cursor is None:
+            return path == ROUTE
+        route, _, query = path.partition("?")
+        if route != ROUTE or "#" in query or re.search(r"%(?![0-9a-fA-F]{2})", query):
+            return False
+        try:
+            return parse_qsl(query, strict_parsing=True, errors="strict", max_num_fields=1) == [
+                ("cursor", self.next_cursor),
+            ]
+        except ValueError:
+            return False
 
     def request(self, flow):
         request = flow.request
@@ -194,9 +209,14 @@ class CatalogRecorder:
             if not SNAPSHOT_ID.fullmatch(snapshot_id) or (index and snapshot_id != self.snapshot_id):
                 raise CaptureError("unexpected catalog snapshot")
             self.snapshot_id = snapshot_id
-            next_cursor = f"{snapshot_id}:{index + 1}" if index + 1 < self.observed_pages else None
-            if page["page"]["cursor"] != self.next_cursor or page["page"]["nextCursor"] != next_cursor:
+            next_cursor = page["page"]["nextCursor"]
+            if (page["page"]["cursor"] != self.next_cursor
+                    or (next_cursor is None) != (index + 1 == self.observed_pages)):
                 raise CaptureError("unexpected catalog cursor")
+            if next_cursor is not None:
+                if not isinstance(next_cursor, str) or not 1 <= len(next_cursor) <= 256 or next_cursor in self.seen_cursors:
+                    raise CaptureError("invalid or repeated catalog cursor")
+                self.seen_cursors.add(next_cursor)
             self.exchanges.append((page, self.next_cursor, next_cursor, flow.request.timestamp_start))
             self.next_cursor = next_cursor
         except (CaptureError, TypeError, ValueError, KeyError, RecursionError):
@@ -242,12 +262,18 @@ class CatalogRecorder:
             failure = "sanitization changed the Argus assertion"
             pages = [
                 sanitize_page(page, self.boundary["approvedItems"], declared_pages=self.declared_pages,
-                              index=index, cursor=cursor, next_cursor=next_cursor)
+                              index=index, cursor=cursor, next_cursor=next_cursor,
+                              paired_control=self.boundary.get("pairedControl", False))
                 for index, (page, cursor, next_cursor, _) in enumerate(self.exchanges)
             ]
             snapshot = pages[0]["snapshot"]
             if any(page["snapshot"] != snapshot for page in pages[1:]):
                 raise CaptureError("catalog pages disagree on snapshot metadata")
+            digest = snapshot["reference"]["sha256"]
+            expected_digest = self.boundary.get("expectedCatalogDigest")
+            if expected_digest is not None and digest != expected_digest:
+                failure = "paired catalog digests differ"
+                raise CaptureError(failure)
             failure = "live traversal is unverified"
             times = live["validationTimes"]
             expected_times = 2 if observation["outcome"] == "passed" else 1
@@ -270,7 +296,7 @@ class CatalogRecorder:
             status.write_bytes(encoded({
                 "har": {"log": {"version": "1.2", "creator": {"name": "Release Verification", "version": "1"},
                                 "entries": entries}},
-                "observation": observation, "catalogDigest": snapshot["reference"]["sha256"],
+                "observation": observation, "catalogDigest": digest,
                 "validationTimes": times, "snapshot": {
                     "generatedAt": snapshot["generatedAt"], "validUntil": snapshot["validUntil"],
                 },
@@ -284,6 +310,7 @@ class CatalogRecorder:
             self.exchanges.clear()
             self.snapshot_id = None
             self.next_cursor = None
+            self.seen_cursors.clear()
             ctx.master.shutdown()
 
 
@@ -343,7 +370,8 @@ def provider_endpoint(pipe):
     return match[1].decode()
 
 
-def record(mitmdump, provider, reader, scratch, approved_items, seed, token, marker, *, pages=(1, 1)):
+def record(mitmdump, provider, reader, scratch, approved_items, seed, token, marker, *, pages=(1, 1),
+           paired_control=False, expected_digest=None):
     env = child_env(scratch)
     declared, observed = pages
     mode = "staging-single" if declared == 1 else "staging-multi"
@@ -361,15 +389,16 @@ def record(mitmdump, provider, reader, scratch, approved_items, seed, token, mar
                 "--set", "http2=false", "--set", "http3=false", "--set", "onboarding=false",
                 "--scripts", str(Path(__file__).resolve())]
         boundary = {"scratch": str(scratch), "reader": str(reader), "approvedItems": approved_items,
-                    "declaredPages": declared, "observedPages": observed}
+                    "declaredPages": declared, "observedPages": observed, "pairedControl": paired_control,
+                    "expectedCatalogDigest": expected_digest}
         proxy_env = dict(env, RV_CATALOG_CAPTURE_CONTROL=json.dumps(boundary), RV_CATALOG_CAPTURE_TOKEN=token)
         with bounded_process(args, env=proxy_env, cwd=scratch, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL) as proxy:
             if not recorder_exited(proxy, timeout=45):
                 raise CaptureError("recorder did not finish")
     result = json.loads((scratch / "result.json").read_bytes())
-    if result.get("failure") == "sanitization changed the Argus assertion":
-        raise CaptureError("sanitization changed the Argus assertion")
+    if result.get("failure") in ("sanitization changed the Argus assertion", "paired catalog digests differ"):
+        raise CaptureError(result["failure"])
     if "failure" in result:
         raise CaptureError("live traversal is unverified")
     return result
@@ -481,7 +510,8 @@ def capture_comparison(mitmdump, baseline, candidate, reader, seed_path, out):
             marker = "rv-catalog-marker-" + secrets.token_hex(16)
             try:
                 result = record(mitmdump, provider, reader_copy, traversal, items, seed, token, marker,
-                                pages=(declared, observed))
+                                pages=(declared, observed), paired_control=declared == 1,
+                                expected_digest=catalog_digests.get(declared))
             except CaptureError as error:
                 raise CaptureError(f"{name}: {error}") from None
             digest = result["catalogDigest"]

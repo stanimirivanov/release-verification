@@ -166,12 +166,15 @@ The output directory appears after all four observations agree with the
 Argus verification of their sanitized exchanges. The `baseline`, `candidate`,
 `baseline-control`, and `candidate-control` subdirectories each contain
 `catalog.har` and `traversal.json`. The initial request has no query. Each
-continuation uses the same `page-1` or `page-2` alias in the previous response,
-its HAR request, and the following response. The metadata includes the Argus
-observation, which records the expected candidate rejection with one
-validation time. The three passing traversals include both the validation and
-final freshness times. A failed clock check or interruption leaves the
-comparison unverified and requires a new capture.
+live continuation follows the opaque cursor from the previous response. The
+sanitized exchanges use the same `page-1` or `page-2` alias in the previous
+response, its HAR request, and the following response. Before the recorder
+writes a candidate exchange, its catalog digest must match the corresponding
+verified baseline digest. The metadata includes the Argus observation, which
+records the expected candidate rejection with one validation time. The three
+passing traversals include both the validation and final freshness times. A
+failed clock check or interruption leaves the comparison unverified and
+requires a new capture.
 
 ```sh
 RV_STAGING_PROVIDER="$PERFENG_BASELINE" RV_STAGING_CANDIDATE="$PERFENG_CANDIDATE" \
