@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/testcontainers/testcontainers-go"
+	"github.com/testcontainers/testcontainers-go/wait"
 	microcks "microcks.io/testcontainers-go"
 )
 
@@ -47,6 +50,19 @@ type replayFailure struct {
 	Variant  string `json:"variant,omitempty"`
 	Artifact string `json:"artifact,omitempty"`
 	Error    string `json:"error"`
+}
+
+// A malformed page affects a completed cell if its consumer requested that cursor.
+func (e replayEvidence) hasInvalidPage(cell replayCell) bool {
+	if cell.Output == nil {
+		return false
+	}
+	for _, diagnostic := range e.SchemaDiagnostics {
+		if diagnostic.Variant == cell.Provider && slices.Contains(cell.Output.RequestedCursors, diagnostic.Cursor) {
+			return true
+		}
+	}
+	return false
 }
 
 func (e replayEvidence) failureStage() string {
@@ -110,37 +126,50 @@ func replayMatrix(t *testing.T, packaged *catalogBundle, live []livePair, binari
 					return
 				}
 			}
-			mc, err := microcks.Run(t.Context(), microcksImage)
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+			defer cancel()
+			// Retain the container handle even when startup fails after creation.
+			container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
+				ContainerRequest: testcontainers.ContainerRequest{
+					Image:        microcksImage,
+					ExposedPorts: []string{microcks.DefaultHttpPort, microcks.DefaultGrpcPort},
+					WaitingFor:   wait.ForLog("Started MicrocksApplication"),
+				},
+				Started: true,
+			})
+			if container != nil {
+				defer func() {
+					cleanup, stop := context.WithTimeout(context.Background(), 30*time.Second)
+					defer stop()
+					if err := container.Terminate(cleanup); err != nil {
+						failed(t, "microcks cleanup", variant, "", err)
+					}
+				}()
+			}
 			if err != nil {
 				failed(t, "microcks startup", variant, "", err)
 				return
 			}
-			defer func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				defer cancel()
-				if err := mc.Terminate(ctx); err != nil {
-					failed(t, "microcks cleanup", variant, "", err)
-				}
-			}()
+			mc := &microcks.MicrocksContainer{Container: container}
 			const contract = "catalog.openapi.yaml"
-			if status, err := mc.ImportAsMainArtifact(t.Context(), filepath.Join(dir, contract)); err != nil || status != 201 {
+			if status, err := mc.ImportAsMainArtifact(ctx, filepath.Join(dir, contract)); err != nil || status != 201 {
 				failed(t, "microcks import", variant, contract, fmt.Errorf("import %s: %d %v", contract, status, err))
 				return
 			}
 			for _, name := range []string{capture.HAR, "replay-metadata.yaml"} {
-				status, err := mc.ImportAsSecondaryArtifact(t.Context(), filepath.Join(dir, name))
+				status, err := mc.ImportAsSecondaryArtifact(ctx, filepath.Join(dir, name))
 				if err != nil || status != 201 {
 					failed(t, "microcks import", variant, name, fmt.Errorf("import %s: %d %v", name, status, err))
 					return
 				}
 			}
-			endpoint, err := mc.RestMockEndpoint(t.Context(), "Catalog", "1.0.0")
+			endpoint, err := mc.RestMockEndpoint(ctx, "Catalog", "1.0.0")
 			if err != nil {
 				failed(t, "microcks endpoint", variant, "", err)
 				return
 			}
 			pageNumber := 0
-			pages, err := observePages(t.Context(), endpoint, func(p Exchange) {
+			pages, err := observePages(ctx, endpoint, func(p Exchange) {
 				pageNumber++
 				var body any
 				err := json.Unmarshal(p.Body, &body)
@@ -160,7 +189,6 @@ func replayMatrix(t *testing.T, packaged *catalogBundle, live []livePair, binari
 					stage = "replay schema"
 				}
 				failed(t, stage, variant, "", err)
-				return
 			}
 			if fullPages {
 				if err := compareCatalogPages(packaged.captures[i].Exchanges, pages); err != nil {
@@ -171,17 +199,21 @@ func replayMatrix(t *testing.T, packaged *catalogBundle, live []livePair, binari
 			for _, pair := range live {
 				source := [2]liveAttempt{pair.Baseline, pair.Candidate}[i]
 				binary := binaries[pair.Consumer]
-				sha := fileDigest(t, binary)
-				if sha != pair.ConsumerSHA {
-					failed(t, "consumer identity", variant, "", fmt.Errorf("consumer identity changed for %s", pair.Consumer))
-					return
+				sha, err := fileDigest(binary)
+				if err == nil && sha != pair.ConsumerSHA {
+					err = fmt.Errorf("consumer identity changed for %s", pair.Consumer)
 				}
-				out, err := runConsumer(t.Context(), binary, endpoint)
-				cell := replayCell{Consumer: pair.Consumer, ConsumerSHA: sha, Provider: variant, ProviderSHA: source.ProviderSHA, Endpoint: endpoint, Output: out}
+				cell := replayCell{Consumer: pair.Consumer, ConsumerSHA: sha, Provider: variant, ProviderSHA: source.ProviderSHA, Endpoint: endpoint}
 				if err != nil {
+					failed(t, "consumer identity", variant, pair.Consumer, err)
 					cell.Error = err.Error()
+				} else {
+					cell.Output, err = runConsumer(ctx, binary, endpoint)
+					if err != nil {
+						cell.Error = err.Error()
+					}
 				}
-				cell.Agrees = err == nil && ReplayAgrees(source.Output, out)
+				cell.Agrees = cell.Error == "" && !evidence.hasInvalidPage(cell) && ReplayAgrees(source.Output, cell.Output)
 				verified = verified && cell.Agrees
 				evidence.Cells = append(evidence.Cells, cell)
 			}
@@ -219,8 +251,13 @@ func TestReduceCatalog(t *testing.T) {
 		}
 	}
 	// runLiveMatrix waits for every provider process to exit via subtest cleanup.
-	live, binaries, captures := runLiveMatrix(t)
+	live, binaries, captures, failure := runLiveMatrix(t)
 	report.Live = live
+	if failure != nil {
+		report.Stage = failure.stage
+		report.Error = failure.err.Error()
+		t.Fatal(failure.err)
+	}
 	if t.Failed() {
 		for _, pair := range live {
 			if pair.Baseline.Error != "" || pair.Candidate.Error != "" {

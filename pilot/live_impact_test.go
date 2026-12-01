@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -53,14 +54,59 @@ func TestCrashedConsumer(t *testing.T) {
 	}
 }
 
-func TestLiveConsumerImpact(t *testing.T) {
-	pairs, _, _ := runLiveMatrix(t)
-	if dir := os.Getenv("RV_EVIDENCE_DIR"); dir != "" {
-		writeReport(t, dir, "live-consumers.json", pairs)
+func TestComparisonRetainsEarlierLivePairsOnBuildFailure(t *testing.T) {
+	goPath, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir, bin := t.TempDir(), t.TempDir()
+	wrapper := `#!/bin/sh
+for arg do
+    if [ "$arg" = "-X main.variant=storefront-corrected" ]; then
+        exit 97
+    fi
+done
+exec "$RV_TEST_GO" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(wrapper), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestReduceCatalog$")
+	cmd.Env = append(os.Environ(), "RV_EVIDENCE_DIR="+dir, "RV_TEST_GO="+goPath, "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if output, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("comparison unexpectedly passed: %s", output)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "consumer-reduction.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report comparisonReport
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != "incomplete" || report.Stage != "live consumer build" ||
+		!strings.Contains(report.Error, "exit status 97") || len(report.Live) != 2 ||
+		report.Live[0].Finding != "newly exposed failure" || report.Live[1].Finding != "passed" {
+		t.Fatalf("unexpected comparison evidence: %s", data)
 	}
 }
 
-func runLiveMatrix(t *testing.T) ([]livePair, map[string]string, [2]Capture) {
+func TestLiveConsumerImpact(t *testing.T) {
+	pairs, _, _, failure := runLiveMatrix(t)
+	if dir := os.Getenv("RV_EVIDENCE_DIR"); dir != "" {
+		writeReport(t, dir, "live-consumers.json", pairs)
+	}
+	if failure != nil {
+		t.Fatalf("%s: %v", failure.stage, failure.err)
+	}
+}
+
+type liveFailure struct {
+	stage string
+	err   error
+}
+
+func runLiveMatrix(t *testing.T) ([]livePair, map[string]string, [2]Capture, *liveFailure) {
 	t.Helper()
 	var captures [2]Capture
 	binaries := map[string]string{}
@@ -75,11 +121,18 @@ func runLiveMatrix(t *testing.T) ([]livePair, map[string]string, [2]Capture) {
 		{"storefront-corrected", []string{"B"}, []string{"", "C"}, "passed"},
 	} {
 		revision := tc.revision
-		binary := buildVariant(t, t.Context(), "catalog-client", revision)
+		binary, err := buildVariant(t, t.Context(), "catalog-client", revision)
+		if err != nil {
+			return pairs, binaries, captures, &liveFailure{"live consumer build", err}
+		}
+		sha, err := fileDigest(binary)
+		if err != nil {
+			return pairs, binaries, captures, &liveFailure{"live consumer identity", fmt.Errorf("%s: %w", revision, err)}
+		}
 		binaries[revision] = binary
 		pair := livePair{
 			Consumer:    revision,
-			ConsumerSHA: fileDigest(t, binary),
+			ConsumerSHA: sha,
 			Setup:       "fresh catalog process per attempt, seed A=other and B=selected, category=selected",
 			Expected:    []string{"B"},
 		}
@@ -123,7 +176,7 @@ func runLiveMatrix(t *testing.T) ([]livePair, map[string]string, [2]Capture) {
 		}
 		pairs = append(pairs, pair)
 	}
-	return pairs, binaries, captures
+	return pairs, binaries, captures, nil
 }
 
 func writeReport(t *testing.T, dir, name string, report any) {

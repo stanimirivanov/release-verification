@@ -41,7 +41,7 @@ if [[ -n ${3:-} ]]; then
   RV_LIVE_FINDING=$(jq -er .liveFinding "$3")
   export RV_ASSESSMENT_REVISION RV_LIVE_FINDING
 fi
-for control in missing-result wrong-digest broken-import replay-disagreement schema-error baseline-failure; do
+for control in missing-result wrong-digest broken-import replay-disagreement schema-error schema-missing-items baseline-failure; do
   dir="$out/$control"
   mkdir "$dir"
   cp "$fixture/pagination-case.json" "$dir/"
@@ -60,16 +60,16 @@ for control in missing-result wrong-digest broken-import replay-disagreement sch
       expected=$(printf '%064d' 0)
       cp "$bundle" "$dir/fixture.tar.gz"
       ;;
-    broken-import|schema-error|baseline-failure)
+    broken-import|schema-error|schema-missing-items|baseline-failure)
       # Use the historical manifest to feed deliberately modified HAR to Microcks.
       # The current manifest rejects any HAR that does not derive from its capture.
       mkdir "$dir/members"
       tar -xzf "$bundle" -C "$dir/members"
       case "$control" in
         broken-import) echo 'invalid HAR' > "$dir/members/candidate.har" ;;
-        schema-error)
-          jq '.log.entries[1].response |= (
-            .content.text |= (fromjson | .nextCursor=null | tojson) |
+        schema-error|schema-missing-items)
+          jq --arg control "$control" '.log.entries[1].response |= (
+            .content.text |= (fromjson | if $control=="schema-error" then .nextCursor=null else del(.items) end | tojson) |
             .bodySize=(.content.text | length) | .content.size=.bodySize
           )' \
             "$dir/members/candidate.har" > "$dir/modified.har"
@@ -134,12 +134,24 @@ for control in missing-result wrong-digest broken-import replay-disagreement sch
         ([.replay.cells[] | select(.simulatedProvider=="baseline" and .agreesWithLive)] | length)==3
       ' "$dir/shared-regression.json" >/dev/null
       ;;
-    schema-error)
-      jq -e '
-        .stage=="replay schema" and
+    schema-error|schema-missing-items)
+      jq -e --arg control "$control" '
+        .stage=="replay schema" and .replayAgreement=="unavailable" and
         any(.replay.schemaDiagnostics[]; .variant=="candidate" and .page==2 and .cursor=="page-1") and
         any(.findings[]; .consumer=="storefront-original" and .liveFinding=="newly exposed failure" and
-          .finding=="incomplete" and .reproduction.baseline=="agreed" and .reproduction.candidate=="incomplete")
+          .finding=="newly exposed failure" and .reproduction.baseline=="agreed" and .reproduction.candidate=="agreed") and
+        all(.findings[] | select(.consumer!="storefront-original");
+          .finding=="incomplete" and .reproduction.baseline=="agreed" and .reproduction.candidate=="incomplete") and
+        ([.replay.cells[] | select(.simulatedProvider=="candidate")] | length)==3 and
+        any(.replay.cells[]; .simulatedProvider=="candidate" and .consumer=="storefront-original" and
+          .agreesWithLive and .assertionOutcome=="failed" and .output=={itemIDs:[], requestedCursors:[""]}) and
+        all(.replay.cells[] | select(.simulatedProvider=="candidate" and .consumer!="storefront-original");
+          (.agreesWithLive | not) and
+          (if $control=="schema-error" then
+            .assertionOutcome=="passed" and .output=={itemIDs:["B"], requestedCursors:["","page-1"]}
+          else
+            .assertionOutcome=="interrupted" and .output==null and (.error | length)>0
+          end))
       ' "$dir/shared-regression.json" >/dev/null
       ;;
   esac

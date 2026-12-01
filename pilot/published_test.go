@@ -34,14 +34,8 @@ func findings(c paginationCase, replay replayEvidence) ([]caseRow, bool) {
 	type key struct{ consumer, variant string }
 	cells := make(map[key]replayCell)
 	complete := len(c.Live) == len(pilotOwners) && replay.BundleSHA == c.Bundle &&
-		len(replay.SchemaErrors) == 0 && len(replay.PageErrors) == 0 && len(replay.Failures) == 0
-	invalidVariant := map[string]bool{}
-	for _, diagnostic := range replay.SchemaDiagnostics {
-		invalidVariant[diagnostic.Variant] = true
-	}
-	for _, failure := range replay.Failures {
-		invalidVariant[failure.Variant] = true
-	}
+		len(replay.SchemaErrors) == 0 && len(replay.SchemaDiagnostics) == 0 &&
+		len(replay.PageErrors) == 0 && len(replay.Failures) == 0
 	for _, cell := range replay.Cells {
 		k := key{cell.Consumer, cell.Provider}
 		if _, exists := cells[k]; exists {
@@ -62,7 +56,7 @@ func findings(c paginationCase, replay replayEvidence) ([]caseRow, bool) {
 			cell := cells[k]
 			delete(cells, k)
 			reproduction[variant] = "incomplete"
-			if invalidVariant[variant] || source.Provider != variant || source.Error != "" || cell.Error != "" ||
+			if replay.hasInvalidPage(cell) || source.Provider != variant || source.Error != "" || cell.Error != "" ||
 				cell.ConsumerSHA != p.ConsumerSHA || cell.ProviderSHA != source.ProviderSHA ||
 				PaginationAssertion(source.Output) == "interrupted" || PaginationAssertion(cell.Output) == "interrupted" {
 				continue
@@ -82,6 +76,53 @@ func findings(c paginationCase, replay replayEvidence) ([]caseRow, bool) {
 		rows = append(rows, caseRow{p.Consumer, owner, finding, liveFinding, reproduction})
 	}
 	return rows, complete && len(cells) == 0
+}
+
+func TestFindingsPreserveReplayObservationsOutsideFailureScope(t *testing.T) {
+	liveBaseline := &ConsumerOutput{ItemIDs: []string{"B"}, RequestedCursors: []string{""}}
+	liveOriginal := &ConsumerOutput{ItemIDs: []string{}, RequestedCursors: []string{""}}
+	liveExport := &ConsumerOutput{ItemIDs: []string{"B"}, RequestedCursors: []string{"", "C"}}
+	replayExport := &ConsumerOutput{ItemIDs: []string{"B"}, RequestedCursors: []string{"", "page-1"}}
+	var c paginationCase
+	e := replayEvidence{
+		SchemaDiagnostics: []schemaDiagnostic{{"candidate", 2, "page-1", "invalid nextCursor"}},
+		Failures: []replayFailure{
+			{Stage: "consumer identity", Variant: "baseline", Artifact: "storefront-corrected", Error: "missing binary"},
+			{Stage: "microcks cleanup", Variant: "candidate", Error: "cleanup deadline exceeded"},
+		},
+	}
+	for _, consumer := range []string{"storefront-original", "catalog-export", "storefront-corrected"} {
+		p := livePair{
+			Consumer: consumer, ConsumerSHA: consumer + "-sha", Expected: []string{"B"},
+			Baseline:  liveAttempt{Provider: "baseline", ProviderSHA: "baseline-sha", Output: liveBaseline},
+			Candidate: liveAttempt{Provider: "candidate", ProviderSHA: "candidate-sha", Output: liveExport},
+			Finding:   "passed",
+		}
+		candidate := replayExport
+		if consumer == "storefront-original" {
+			p.Candidate.Output = liveOriginal
+			p.Finding = "newly exposed failure"
+			candidate = liveOriginal
+		}
+		c.Live = append(c.Live, p)
+		e.Cells = append(e.Cells, replayCell{Consumer: consumer, ConsumerSHA: p.ConsumerSHA, Provider: "candidate", ProviderSHA: p.Candidate.ProviderSHA, Output: candidate})
+		if consumer != "storefront-corrected" {
+			e.Cells = append(e.Cells, replayCell{Consumer: consumer, ConsumerSHA: p.ConsumerSHA, Provider: "baseline", ProviderSHA: p.Baseline.ProviderSHA, Output: liveBaseline})
+		}
+	}
+	got, complete := findings(c, e)
+	if complete || len(got) != 3 {
+		t.Fatalf("got %+v, complete=%v", got, complete)
+	}
+	for i, want := range []struct{ finding, baseline, candidate string }{
+		{"newly exposed failure", "agreed", "agreed"},
+		{"incomplete", "agreed", "incomplete"},
+		{"incomplete", "incomplete", "incomplete"},
+	} {
+		if got[i].Finding != want.finding || got[i].Reproduction["baseline"] != want.baseline || got[i].Reproduction["candidate"] != want.candidate {
+			t.Errorf("%s: got %+v; want %+v", got[i].Consumer, got[i], want)
+		}
+	}
 }
 
 func TestPublishedPagination(t *testing.T) {
@@ -138,14 +179,19 @@ func TestPublishedPagination(t *testing.T) {
 		if pilotOwners[p.Consumer] == "" || binaries[p.Consumer] != "" {
 			t.Fatal("incomplete: invalid consumer registration")
 		}
-		binaries[p.Consumer] = buildVariant(t, t.Context(), "catalog-client", p.Consumer)
+		binary, err := buildVariant(t, t.Context(), "catalog-client", p.Consumer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		binaries[p.Consumer] = binary
 	}
 	var agreed, complete bool
 	report.Evidence, agreed = replayMatrix(t, packaged, c.Live, binaries, false)
 	report.Findings, complete = findings(c, report.Evidence)
-	for _, cell := range report.Evidence.Cells {
-		if cell.Error == "" && !cell.Agrees {
+	for _, row := range report.Findings {
+		if row.Reproduction["baseline"] == "disagreed" || row.Reproduction["candidate"] == "disagreed" {
 			report.ReplayAgreement = "disagreed"
+			break
 		}
 	}
 	for i := range report.Evidence.Cells {
@@ -174,7 +220,10 @@ func publishCase(t *testing.T, out string, c paginationCase, e replayEvidence) {
 		c.Live[i].Candidate.Endpoint = ""
 	}
 	writeReport(t, out, "pagination-case.json", c)
-	caseSHA := fileDigest(t, filepath.Join(out, "pagination-case.json"))
+	caseSHA, err := fileDigest(filepath.Join(out, "pagination-case.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := new(bytes.Buffer)
 	fmt.Fprintf(f, "## Catalog pagination\n\nRunner revision `%s` · case SHA-256 `%s`\n\n", c.Revision, caseSHA)
 	fmt.Fprintln(f, "| Owner | Consumer / binary SHA-256 | Expected IDs | Live baseline → candidate | Replay baseline → candidate | Finding |\n|---|---|---|---|---|---|")

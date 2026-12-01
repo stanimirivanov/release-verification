@@ -45,7 +45,7 @@ For each variant, start a fresh Microcks instance, import `catalog.openapi.yaml`
 
 ## Reduce the consumer replay fixture
 
-Run `go run ./cmd/rv compare --out evidence/run-1` with Docker running. The output directory receives the original and reduced archives and `consumer-reduction.json`. Check the report's `status` for the current attempt. A failed comparison exits nonzero and leaves an `incomplete` report with the failure `stage` and the live observations and replay trials completed before it failed. A new comparison clears the previous `pagination-case.json`, `summary.md` and any `shared-regression.json` before collecting evidence. A successful comparison publishes the new case and summary.
+Run `go run ./cmd/rv compare --out evidence/run-1` with Docker running. The output directory receives the original and reduced archives and `consumer-reduction.json`. Check the report's `status` for the current attempt. A failed comparison exits nonzero and leaves an `incomplete` report with the failure `stage` and the live observations and replay trials completed before it failed. A new comparison clears the previous `pagination-case.json`, `summary.md` and any `shared-regression.json` before starting the runner. Compare and replay serialize writes to the same output directory and publish an incomplete report before the runner starts. A successful comparison publishes the new case and summary.
 
 The test records the three consumer binaries against both live builds, waits for every provider process to exit, then runs the same binaries against fresh Microcks endpoints for each proposed fixture. It first compares every field in the sanitized responses, including the scan count, with only the documented cursor substitution. A reduction trial must produce schema-valid pages and match all six live item lists and ordered cursor requests. The report records each trial’s digest and verdict alongside the live findings.
 
@@ -53,7 +53,7 @@ The pilot tries two field deletions. Removing the optional synthetic scan count 
 
 ## Run the shared pagination regression
 
-Provider CI runs three fresh live matrices and their Microcks replays. It generates `pagination-case.json` from each accepted reduction. The case pins the fixture digest, runner revision, consumer binaries and live assertions. The provider and consumer workflows both execute it with `rv replay`. A verified replay can contain a failing consumer assertion. For the original Storefront, the expected IDs are `["B"]` and the candidate returns `[]`.
+Provider CI runs three fresh live matrices and their Microcks replays. It generates `pagination-case.json` from each accepted reduction. The case pins the fixture digest, runner revision, consumer binaries and live assertions. The provider and consumer workflows both execute it with `rv replay`. A verified replay can contain a failing consumer assertion. If a replay page violates the schema, the overall replay is incomplete. A consumer that finished on earlier valid pages retains its reproduction result. For the original Storefront, the expected IDs are `["B"]` and the candidate returns `[]`.
 
 Download the provider run’s `catalog-provider-evidence` artifact under `evidence/`. Check out the exact `runnerRevision` in `pagination-case.json` and use the case’s `bundleSHA256`. This also applies to historical v1 archives. Use the original Go build environment to reproduce the pinned client binaries. From the repository root, run:
 
