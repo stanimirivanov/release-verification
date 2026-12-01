@@ -29,6 +29,27 @@ jq -n --rawfile document registration.json --rawfile signature registration.sig 
   '{document:$document, signature:$signature}' | ssh -T rv-publish > receipt.json
 ```
 
+### Protected Microcks publisher
+
+Keep the approved bytes at `benchmark/microcks-registration.json` in an immutable commit on `main`. The publisher is scoped to the Release Verification `openapi-pagination` registration for `microcks/microcks` and the `microcks-native-pagination` target.
+
+Configure the `registration-publisher` GitHub environment to allow only the `main` branch, require the Release Verification owner as a reviewer, prevent self-review, and disable administrative bypass. Store the dedicated Ed25519 signing key as the environment secret `RV_REGISTRATION_SIGNING_KEY`. The workflow checks it against the pinned [publisher public key](../benchmark/microcks-registration-publisher.pub). Give the registry operator the public key fingerprint through the established trust channel. The registry operator decides when to trust the key for the `stanimirivanov/stanimirivanov/release-verification` principal.
+
+The initial proposal pins the Linux AMD64 runner at the [reviewed #56 source](https://github.com/stanimirivanov/release-verification/tree/4e447ecc8e7c51dcf752a655ff10eef2797b2d8c). Reproduce the pinned executable from that checkout with the Go version in its `go.mod` and the following build command.
+
+```sh
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -buildvcs=false \
+  -o microcks-benchmark-runner ./cmd/microcks-benchmark-runner
+sha256sum microcks-benchmark-runner
+```
+
+```sh
+gh workflow run registration-publisher.yml --repo stanimirivanov/release-verification --ref main \
+  -f revision="$REVIEWED_COMMIT" -f document_sha256="$REVIEWED_DOCUMENT_SHA256"
+```
+
+The request dispatches a separate run as GitHub Actions so the owner can review it with self-review blocked. Approve the `registration-publisher` environment job after checking the linked commit, exact document digest, and preview. Download `signed-microcks-registration` from that run and give the registry operator the envelope and immutable run reference. The operator publishes it through the normal registry entry point and retains the receipt. Before starting a natural control, review the eligibility snapshot from trusted discovery. [GitHub environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+
 ## Registry operator
 
 Run the CLI on a trusted host with OpenSSH signing support and a local filesystem supporting flock and atomic rename (for example, Linux). Provision an operator-controlled allowed-signers file. Each entry contains the exact principal `<owner>/<consumer repository>` and its public key, for example `sample-team/example/consumer ssh-ed25519 AAAA…`. Separate roles by keeping the store, signer policy and executable outside user-modifiable checkouts.
