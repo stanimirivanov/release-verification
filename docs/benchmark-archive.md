@@ -46,6 +46,8 @@ jq -s --slurpfile split split.json '{episodes: ., split: $split[0]}' archives/*.
 
 The census lists observed holdout pairs using lowercase GitHub repository names. Its pair gap is a lower bound based on the observed pair count. Confirm independent ownership from retained pair records before counting pairs toward the milestone.
 
+Use the pinned split and enrollment digests to freeze the [calibrated ranking comparison](benchmark-comparison.md) before opening holdout controls.
+
 ## Perfeng → Argus qualification
 
 The [independent M2 pilot](https://github.com/stanimirivanov/release-verification/issues/24) used [Perfeng PR #380](https://github.com/stanimirivanov/perfeng-control-plane/pull/380) and published its [immutable assessment](https://github.com/stanimirivanov/perfeng-control-plane/blob/df071e93c9b10fad253dc015c5d6ee3b7a1c4ae6/assessment.md). Rebuild the actual catalog handler and Argus reader using their supported Go toolchain (Go 1.26.11 at these pins). Use disposable checkouts of Perfeng at baseline `35a57a3793703be81f824900c199bdf4bb76e7e9` and candidate `68b46a16f2d890424e837446344b57fb24900533`, and Argus at `2f472a18cb01a1287cff82c0d8abc01ee22c5f29`.

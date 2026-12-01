@@ -79,7 +79,7 @@ type archive struct {
 
 func Run(args []string, in io.Reader, out io.Writer) error {
 	if len(args) != 1 {
-		return errors.New("usage: rv benchmark archive|split|census")
+		return errors.New("usage: rv benchmark archive|split|census|freeze|replay")
 	}
 	switch args[0] {
 	case "archive":
@@ -104,6 +104,10 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		return json.NewEncoder(out).Encode(result)
+	case "freeze":
+		return runFreeze(in, out)
+	case "replay":
+		return runReplay(in, out)
 	case "census":
 		var source struct {
 			Episodes []archive     `json:"episodes"`
@@ -118,7 +122,7 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(result)
 	default:
-		return errors.New("usage: rv benchmark archive|split|census")
+		return errors.New("usage: rv benchmark archive|split|census|freeze|replay")
 	}
 }
 
