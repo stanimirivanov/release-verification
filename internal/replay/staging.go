@@ -385,6 +385,25 @@ func replayStagingTraversal(ctx context.Context, protocol stagingProtocol, clien
 		return stageReaderHTTP(ctx, client, target, runner, claimedPages, matches, recorded, times)
 	}
 	requests := make([]stagingRequestEvidence, 0, len(matches))
+	for i, matching := range matches {
+		body, err := readMicrocksPage(ctx, client, target, matching, recorded[i].body)
+		if err != nil {
+			return stagingObservation{}, nil, err
+		}
+		requests = append(requests, stagingRequestEvidence{matching, SHA256(body)})
+	}
+	// The downloaded bodies match the recorded bytes, so use that sequence
+	// with the verifier that rejects a missing, out-of-order or unused exchange.
+	observed, err := replayClosedStagingTraversal(ctx, runner, claimedPages, matches, recorded, times)
+	if err != nil && claimedPages > 1 {
+		return observed, nil, err
+	}
+	return observed, requests, err
+}
+
+func replayClosedStagingTraversal(ctx context.Context, runner string, claimedPages int,
+	matches []requestMatch, recorded []stagingExchange, times []string,
+) (stagingObservation, error) {
 	var input bytes.Buffer
 	input.WriteByte('{')
 	if claimedPages == 1 {
@@ -393,10 +412,6 @@ func replayStagingTraversal(ctx context.Context, protocol stagingProtocol, clien
 		input.WriteString(`"exchanges":[`)
 	}
 	for i, matching := range matches {
-		body, err := readMicrocksPage(ctx, client, target, matching, recorded[i].body)
-		if err != nil {
-			return stagingObservation{}, nil, err
-		}
 		if claimedPages > 1 {
 			if i != 0 {
 				input.WriteByte(',')
@@ -405,11 +420,10 @@ func replayStagingTraversal(ctx context.Context, protocol stagingProtocol, clien
 		}
 		// Embed the verified body verbatim. Marshaling a json.RawMessage
 		// would compact it before the pinned runner decodes the JSON value.
-		input.Write(body)
+		input.WriteString(recorded[i].body)
 		if claimedPages > 1 {
 			input.WriteByte('}')
 		}
-		requests = append(requests, stagingRequestEvidence{matching, SHA256(body)})
 	}
 	if claimedPages > 1 {
 		input.WriteByte(']')
@@ -419,13 +433,7 @@ func replayStagingTraversal(ctx context.Context, protocol stagingProtocol, clien
 	input.Write(clock)
 	input.WriteByte('}')
 	args := stagingRunnerArgs(claimedPages, stagingVerifyFlag)
-	observed, err := runStagingReader(ctx, runner, input.Bytes(), times, args...)
-	if err != nil && claimedPages > 1 {
-		return observed, nil, err
-	}
-	// The multi-page verifier requires the reader to consume this closed
-	// sequence in order, and rejects any missing or unused exchange.
-	return observed, requests, err
+	return runStagingReader(ctx, runner, input.Bytes(), times, args...)
 }
 
 func stagingRunnerArgs(claimedPages int, args ...string) []string {
@@ -462,9 +470,12 @@ func stageReaderHTTP(ctx context.Context, client *http.Client, target, runner st
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		requests = append(requests, stagingRequestEvidence{matches[i], SHA256(data)})
 		w.Header().Set("Content-Type", jsonMediaType)
-		_, _ = w.Write(data)
+		if _, err := w.Write(data); err != nil {
+			responseError = err
+			return
+		}
+		requests = append(requests, stagingRequestEvidence{matches[i], SHA256(data)})
 	})
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = server.Serve(listener) }()
@@ -527,13 +538,22 @@ func stagingRunnerCommand(ctx context.Context, path string, args ...string) *exe
 	return cmd
 }
 
+const stagingReaderUnverifiedMessage = "staging catalog observation is unverified"
+
+var errStagingReaderUnverified = errors.New(stagingReaderUnverifiedMessage)
+
 func runStagingReader(ctx context.Context, runner string, input []byte, times []string, args ...string) (stagingObservation, error) {
 	cmd := stagingRunnerCommand(ctx, runner, args...)
 	cmd.Stdin = bytes.NewReader(input)
-	var response limitedOutput
-	cmd.Stdout = &response
+	var response, stderr limitedOutput
+	cmd.Stdout, cmd.Stderr = &response, &stderr
 	var observed stagingObservation
 	if err := cmd.Run(); err != nil {
+		var exit *exec.ExitError
+		if ctx.Err() == nil && errors.As(err, &exit) && exit.ExitCode() == 1 &&
+			response.buf.Len() == 0 && stderr.buf.String() == stagingReaderUnverifiedMessage+"\n" {
+			return observed, fmt.Errorf("%w: %w", errStagingReaderUnverified, err)
+		}
 		return observed, fmt.Errorf("consumer replay runner unavailable: %w", err)
 	}
 	if decodeStaging(response.buf.Bytes(), &observed) != nil || observed.Observation.Output == nil ||
