@@ -15,6 +15,8 @@ import (
 	"github.com/stanimirivanov/release-verification/internal/registration"
 )
 
+const fixtureProducerRevision = "1234567890abcdef1234567890abcdef12345678"
+
 func TestBenchmarkFreezeRejectsHoldoutArchive(t *testing.T) {
 	archives, split := comparisonCorpus(t)
 	var frozen json.RawMessage
@@ -120,7 +122,7 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 	binarySHA := fmt.Sprintf("%x", sha256.Sum256(bytes))
 	var inputSplit struct {
 		Groups []struct {
-			Episodes []struct{ ID string }
+			Episodes []fixtureHistoryEpisode
 		}
 	}
 	if err := json.Unmarshal(manifest, &inputSplit); err != nil {
@@ -164,7 +166,9 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 		}
 	}
 	input := map[string]any{"split": manifest, "archives": archives[:4], "policies": policies, "calibrationCosts": calibration,
-		"scheduler": map[string]any{"executable": binary, "sha256": binarySHA, "timeoutMilliseconds": 2000}}
+		"scheduler": map[string]any{"executable": binary, "sha256": binarySHA, "timeoutMilliseconds": 2000,
+			"producerRevision": fixtureProducerRevision, "requestVersion": "argus.dev/predictive-ordered-schedule-request/v1",
+			"responseVersion": "argus.dev/predictive-ordered-schedule/v1"}}
 	if dir := os.Getenv("RV_BENCHMARK_FIXTURE_DIR"); dir != "" {
 		writeJSON(t, filepath.Join(dir, "freeze-input.json"), input)
 		writeJSON(t, filepath.Join(dir, "holdout-archive.json"), archives[4])
@@ -281,20 +285,78 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 		t.Fatalf("required overrun dropped its mandatory checks or realized costs: %+v", replay.Arms[0])
 	}
 
-	policies[0]["model"] = fixtureArgusDecision(t, "2026-01-04T00:00:00Z", inputSplit.Groups[1].Episodes[0].ID, false)
-	policies[1]["model"] = fixtureArgusDecision(t, "2026-01-05T00:00:00Z", inputSplit.Groups[1].Episodes[0].ID, true)
+	var history []fixtureHistoryEpisode
+	for _, group := range inputSplit.Groups[:4] {
+		history = append(history, group.Episodes...)
+	}
+	policies[0]["model"] = fixtureArgusDecision(t, "2026-01-04T00:00:00Z", history[:3], false)
+	policies[1]["model"] = fixtureArgusDecision(t, "2026-01-05T00:00:00Z", history, true)
+	prefix := "consumer-owner/team/consumer/"
+	policies[0]["estimate"].(map[string]any)["checkMilliseconds"].(map[string]int64)[prefix+"unclassified"] = 200
+	model := policies[0]["model"].(map[string]any)["evidence"].(map[string]any)
+	additional := model["additionalCheckMilliseconds"].(map[string]int64)
+	additional[prefix+"unclassified"] = 100
+	delete(additional, prefix+"other")
 	input["split"] = manifest
+	if err := runBenchmark(t, "freeze", input, new(json.RawMessage)); err == nil {
+		t.Fatal("accepted additional costs with incomplete coverage")
+	}
+	additional[prefix+"other"] = -1
+	if err := runBenchmark(t, "freeze", input, new(json.RawMessage)); err == nil {
+		t.Fatal("accepted a negative added paired cost")
+	}
+	additional[prefix+"other"] = 0
+	crosswalk := model["history"].(map[string]any)
+	link := crosswalk["owner-episode-1"].(map[string]any)
+	delete(crosswalk, "owner-episode-1")
+	if err := runBenchmark(t, "freeze", input, new(json.RawMessage)); err == nil || !strings.Contains(err.Error(), "complete reviewed pre-cutoff controls") {
+		t.Fatalf("freeze accepted omitted training history: %v", err)
+	}
+	crosswalk["owner-episode-1"] = link
+	link["archiveSHA256"] = history[1].ArchiveSHA256
+	if err := runBenchmark(t, "freeze", input, new(json.RawMessage)); err == nil || !strings.Contains(err.Error(), "complete reviewed pre-cutoff controls") {
+		t.Fatalf("freeze accepted the wrong training archive digest: %v", err)
+	}
+	link["archiveSHA256"] = history[0].ArchiveSHA256
+	observations := link["observations"].(map[string]string)
+	observations[fixtureDigest("owner-episode-1")] = fixtureDigest("unreviewed coordinates")
+	if err := runBenchmark(t, "freeze", input, new(json.RawMessage)); err == nil || !strings.Contains(err.Error(), "complete reviewed pre-cutoff controls") {
+		t.Fatalf("freeze accepted unbound owner observation coordinates: %v", err)
+	}
+	observations[fixtureDigest("owner-episode-1")] = fixtureDigest("coordinates")
 	freeze.Schedules = nil
 	if err := runBenchmark(t, "freeze", input, &freeze); err != nil {
 		t.Fatal(err)
 	}
 	learned := freeze.Schedules[0].Arms[3]
-	if learned.Fallback != "" || !strings.HasSuffix(learned.Order[0], "/unclassified") {
-		t.Fatalf("learned arm did not honor Argus probabilities: %+v", learned)
+	if learned.Fallback != "" || !strings.HasSuffix(learned.Order[0], "/other") || !strings.HasSuffix(learned.Order[1], "/unclassified") {
+		t.Fatalf("learned arm did not rank Argus probabilities by paired cost: %+v", learned)
 	}
 	abstention := freeze.Schedules[1].Arms[3]
 	if abstention.Fallback != "full-control:argus-abstention" {
 		t.Fatalf("Argus abstention did not preserve full control: %+v", abstention)
+	}
+	var projected struct {
+		Order    []string
+		Selected []struct {
+			ID      string
+			StartMS int64
+			EndMS   int64
+		}
+	}
+	for _, arm := range freeze.Schedules[0].Arms {
+		if err := json.Unmarshal(arm.Schedules["75"], &projected); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(projected.Order, arm.Order) || !slices.ContainsFunc(projected.Selected, func(step struct {
+			ID      string
+			StartMS int64
+			EndMS   int64
+		}) bool {
+			return step.ID == prefix+"unclassified" && step.EndMS-step.StartMS == 200
+		}) {
+			t.Fatalf("%s schedule did not preserve the order and shared 100+100 paired cost: %+v", arm.Arm, projected)
+		}
 	}
 	var full struct {
 		Mode       string
@@ -309,51 +371,103 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 	}
 }
 
-func fixtureArgusDecision(t *testing.T, cutoff, historicalEpisode string, abstain bool) map[string]any {
+type fixtureHistoryEpisode struct {
+	ID, ArchiveSHA256, FeatureCutoff string
+}
+
+func fixtureArgusDecision(t *testing.T, cutoff string, history []fixtureHistoryEpisode, abstain bool) map[string]any {
 	t.Helper()
 	prefix := "consumer-owner/team/consumer/"
-	ids := []string{"break", "other", "required", "setup", "unclassified"}
+	names := []string{"break", "other", "required", "setup", "unclassified"}
 	candidateIDs := map[string]string{}
+	additional := map[string]int64{}
+	var ids []string
+	for _, name := range names {
+		id := fixtureDigest(name)
+		candidateIDs[prefix+name], additional[prefix+name] = id, 0
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
 	var costs, gates []map[string]any
-	for _, id := range ids {
-		candidateIDs[prefix+id] = id
-		probability := .1
-		if id == "unclassified" {
-			probability = .9
+	for _, name := range names {
+		id := candidateIDs[prefix+name]
+		probability, bin := .1, 1
+		switch name {
+		case "unclassified":
+			probability, bin = .9, 9
+		case "other":
+			probability, bin = .49, 4
 		}
 		deps := []string{}
-		if id == "break" || id == "required" {
-			deps = []string{"setup"}
+		if name == "break" || name == "required" {
+			deps = []string{candidateIDs[prefix+"setup"]}
 		}
-		costs = append(costs, map[string]any{"id": id, "durationMs": 100, "source": "training-p90", "environment": "runner", "dependencies": deps})
-		gates = append(gates, map[string]any{"id": id, "probability": probability})
+		costs = append(costs, map[string]any{"id": id, "durationMs": 100, "coldStartDurationMs": 150, "source": "training-p90",
+			"samples": 1, "environment": "runner", "dependencies": deps})
+		prior, reasons := 1, []string{}
+		if abstain && name == "break" {
+			prior, reasons = 0, []string{"cold-start"}
+		}
+		gates = append(gates, map[string]any{"id": id, "probability": probability, "calibrationBin": bin,
+			"calibrationSource": "cohort", "priorControls": prior, "cohortExamples": 3, "binExamples": 3, "reasons": reasons,
+			"repositoryKey": fixtureDigest("repository"), "family": "functional-api"})
 	}
 	mode := "eligible"
 	required := []string{}
 	if abstain {
 		mode, required = "full-control", ids
 	}
-	manifest := strings.Repeat("a", 64)
-	index := strings.Repeat("b", 64)
-	replay := strings.Repeat("c", 64)
+	manifest, index, request, constraints := fixtureDigest("manifest"), fixtureDigest("index"), fixtureDigest("request"), fixtureDigest("constraints")
+	crosswalk := map[string]any{}
+	var records []map[string]any
+	var trainingIDs []string
+	for n, record := range history {
+		day := n + 1
+		id := fmt.Sprintf("owner-episode-%d", day)
+		observation, coordinates := fixtureDigest(id), fixtureDigest("coordinates")
+		crosswalk[id] = map[string]any{"episode": record.ID, "archiveSHA256": record.ArchiveSHA256, "observations": map[string]string{observation: coordinates}}
+		records = append(records, map[string]any{"id": id, "provider": "source/provider", "pullRequest": day,
+			"head": fmt.Sprintf("%064x", day), "base": strings.Repeat("b", 64), "featureCutoffAt": record.FeatureCutoff,
+			"observations": []map[string]string{{"sha256": observation, "coordinates": coordinates, "controlAttemptId": id,
+				"controlStartedAt":   fmt.Sprintf("2026-01-%02dT01:00:00Z", day),
+				"controlCompletedAt": fmt.Sprintf("2026-01-%02dT02:00:00Z", day)}}})
+		trainingIDs = append(trainingIDs, id)
+	}
+	replay := map[string]any{"windowStartAt": cutoff, "windowEndAt": "2026-01-06T00:00:00Z", "episodes": records}
+	replayBytes, err := json.Marshal(replay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replaySHA := fixtureDigest(string(replayBytes))
+	fitCount := len(trainingIDs) - 1
 	document := map[string]any{
-		"apiVersion": "argus.dev/predictive-decisions/v1", "trainingIndexSha256": index, "trainingReplaySha256": replay,
-		"costs": map[string]any{"apiVersion": "argus.dev/predictive-stage-cost/v1", "episodes": []map[string]any{{
-			"id": "owner-decision", "featureCutoffAt": cutoff, "manifestSha256": manifest, "tests": costs,
-			"environments": []map[string]any{{"key": "runner", "setupDurationMs": 25}},
+		"apiVersion": "argus.dev/predictive-decisions/v1", "requestSha256": request, "trainingIndexSha256": index,
+		"trainingReplaySha256": replaySHA, "trainingReplay": replay,
+		"costs": map[string]any{"apiVersion": "argus.dev/predictive-stage-cost/v1", "constraintsSha256": constraints, "episodes": []map[string]any{{
+			"id": "owner-decision", "featureCutoffAt": cutoff, "reviewedAt": "2026-01-01T00:00:00Z", "reviewId": "review-id", "reviewedBy": "reviewer",
+			"manifestSha256": manifest, "tests": costs, "environments": []map[string]any{{"key": "runner", "setupDurationMs": 25}},
 		}}},
-		"abstention": map[string]any{"apiVersion": "argus.dev/predictive-abstention/v1", "fitEpisodeIds": []string{"prior-owner-episode"}, "episodes": []map[string]any{{
-			"id": "owner-decision", "mode": mode, "evidenceState": "calibrated", "candidateTestIds": ids, "requiredTestIds": required, "tests": gates,
-		}}},
+		"abstention": map[string]any{"apiVersion": "argus.dev/predictive-abstention/v1",
+			"calibrationVersion": "argus.dev/predictive-calibration/v1", "minimumBinExamples": 3,
+			"fitEpisodeIds": trainingIDs[:fitCount], "calibrationEpisodeIds": trainingIDs[fitCount:], "episodes": []map[string]any{{
+				"id": "owner-decision", "mode": mode, "evidenceState": "calibrated", "candidateTestIds": ids, "requiredTestIds": required, "tests": gates,
+			}}},
 	}
 	encoded, err := json.Marshal(document)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return map[string]any{"status": "available", "evidence": map[string]any{
-		"episode": "owner-decision", "sha256": fmt.Sprintf("%x", sha256.Sum256(encoded)), "trainingIndexSHA256": index, "trainingReplaySHA256": replay, "manifestSHA256": manifest,
-		"history": map[string]string{"prior-owner-episode": historicalEpisode}, "candidateIds": candidateIDs, "environmentIds": map[string]string{"fixture": "runner"}, "decision": document,
+		"episode": "owner-decision", "sha256": fixtureDigest(string(encoded)), "producerRevision": fixtureProducerRevision,
+		"requestVersion": "argus.dev/predictive-decisions-request/v1", "requestSHA256": request, "constraintsSHA256": constraints,
+		"trainingIndexSHA256": index, "trainingReplaySHA256": replaySHA, "manifestSHA256": manifest,
+		"history": crosswalk, "candidateIds": candidateIDs, "environmentIds": map[string]string{"fixture": "runner"},
+		"additionalCheckMilliseconds": additional, "decision": document,
 	}}
+}
+
+func fixtureDigest(content string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 }
 
 func frozenArmBytes(t *testing.T, data json.RawMessage) []json.RawMessage {
@@ -414,6 +528,10 @@ func TestOrderedSchedulerFixture(t *testing.T) {
 		OverheadMS       int64
 		ForceFullControl bool
 		Order            []string
+		Checks           []struct {
+			ID         string
+			DurationMS int64
+		}
 	}
 	if err := json.NewDecoder(os.Stdin).Decode(&request); err != nil {
 		t.Fatal(err)
@@ -422,12 +540,17 @@ func TestOrderedSchedulerFixture(t *testing.T) {
 		t.Fatalf("unexpected Argus request: %+v", request)
 	}
 	prefix := "consumer-owner/team/consumer/"
+	durations := map[string]int64{}
+	for _, check := range request.Checks {
+		durations[check.ID] = check.DurationMS
+	}
+	setupEnd := 30 + durations[prefix+"setup"]
+	elapsed := setupEnd + durations[prefix+"required"]
 	selected := []map[string]any{
-		{"id": prefix + "setup", "reason": "dependency", "startMs": 30, "endMs": 130},
-		{"id": prefix + "required", "reason": "required", "startMs": 130, "endMs": 230},
+		{"id": prefix + "setup", "reason": "dependency", "startMs": 30, "endMs": setupEnd},
+		{"id": prefix + "required", "reason": "required", "startMs": setupEnd, "endMs": elapsed},
 	}
 	required := []string{prefix + "required", prefix + "setup"}
-	elapsed := int64(230)
 	mode, fallback := "portfolio", ""
 	if request.ForceFullControl {
 		mode, fallback = "full-control", "abstention"
@@ -442,7 +565,7 @@ func TestOrderedSchedulerFixture(t *testing.T) {
 		if id == prefix+"required" || id == prefix+"setup" {
 			continue
 		}
-		if !request.ForceFullControl && request.BudgetMS < elapsed+100 {
+		if !request.ForceFullControl && request.BudgetMS < elapsed+durations[id] {
 			omitted = append(omitted, id)
 			continue
 		}
@@ -450,12 +573,12 @@ func TestOrderedSchedulerFixture(t *testing.T) {
 		if request.ForceFullControl {
 			reason = "fallback"
 		}
-		selected = append(selected, map[string]any{"id": id, "reason": reason, "startMs": elapsed, "endMs": elapsed + 100})
-		elapsed += 100
+		selected = append(selected, map[string]any{"id": id, "reason": reason, "startMs": elapsed, "endMs": elapsed + durations[id]})
+		elapsed += durations[id]
 	}
 	slices.Sort(omitted)
 	if err := json.NewEncoder(os.Stdout).Encode(map[string]any{"apiVersion": "argus.dev/predictive-ordered-schedule/v1", "mode": mode,
-		"fallbackReason": fallback, "requiredIds": required, "omittedIds": omitted, "selected": selected, "estimatedDurationMs": elapsed, "overBudget": elapsed > request.BudgetMS}); err != nil {
+		"fallbackReason": fallback, "order": request.Order, "requiredIds": required, "omittedIds": omitted, "selected": selected, "estimatedDurationMs": elapsed, "overBudget": elapsed > request.BudgetMS}); err != nil {
 		t.Fatal(err)
 	}
 	os.Exit(0)

@@ -61,11 +61,17 @@ type modelInput struct {
 	Evidence *argusEvidence `json:"evidence,omitempty"`
 }
 
+type assertionIdentity struct {
+	consumer  string
+	revision  string
+	assertion string
+}
+
 type preparedEpisode struct {
 	policyInput
 	checks       map[string]check
 	capabilities map[string]string
-	assertions   map[string][3]string
+	assertions   map[string]assertionIdentity
 }
 
 func preparePolicy(p policyInput, e splitEpisode) (preparedEpisode, error) {
@@ -91,10 +97,11 @@ func preparePolicy(p policyInput, e splitEpisode) (preparedEpisode, error) {
 		return preparedEpisode{}, err
 	}
 	prepared := preparedEpisode{policyInput: p, checks: checks,
-		capabilities: make(map[string]string, len(checks)), assertions: make(map[string][3]string, len(checks))}
+		capabilities: make(map[string]string, len(checks)), assertions: make(map[string]assertionIdentity, len(checks))}
 	for _, row := range p.Enrollment.Snapshot.Obligations {
 		prepared.capabilities[row.Identity()] = row.Registration.Capability
-		prepared.assertions[row.Identity()] = [3]string{strings.ToLower(row.Registration.Consumer), row.Registration.AssertionRevision, row.Registration.Assertion}
+		prepared.assertions[row.Identity()] = assertionIdentity{consumer: strings.ToLower(row.Registration.Consumer),
+			revision: row.Registration.AssertionRevision, assertion: row.Registration.Assertion}
 	}
 	for id := range p.Shapes {
 		if _, ok := checks[id]; !ok {
@@ -270,8 +277,8 @@ func recentOrder(p preparedEpisode, ids, history []string, controls map[string]a
 				continue
 			}
 			registration := row.Report.Request.Receipt.Registration
-			if current, ok := p.assertions[row.Identity]; ok && registration.AssertionRevision == current[1] &&
-				registration.Assertion == current[2] && a.CompletedAt.After(latest[row.Identity]) {
+			if current, ok := p.assertions[row.Identity]; ok && registration.AssertionRevision == current.revision &&
+				registration.Assertion == current.assertion && a.CompletedAt.After(latest[row.Identity]) {
 				latest[row.Identity] = *a.CompletedAt
 			}
 		}

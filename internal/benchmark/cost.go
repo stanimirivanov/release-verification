@@ -88,7 +88,7 @@ func addCost(total *int64, value int64) bool {
 }
 
 func replayCosts(p preparedEpisode, cost paidControl, arm string, capMS int64, schedule orderedSchedule) (replayResult, error) {
-	result := replayResult{Completed: []completedCheck{}, SelectorMS: cost.Selectors[arm], CostMS: cost.Selectors[arm], RequiredCostMS: cost.Selectors[arm]}
+	result := replayResult{Completed: []completedCheck{}, SelectorMS: cost.Selectors[arm], CostMS: cost.Selectors[arm]}
 	mandatory := requiredClosure(p.checks)
 	used := map[string]bool{}
 	for _, step := range schedule.Selected {
@@ -169,7 +169,7 @@ func compareCalibration(plans []episodePlan, prepared map[string]preparedEpisode
 						reg := policy.assertions[row.ID]
 						pr := policy.Enrollment.PR
 						change := pullRequest{policy.Enrollment.Snapshot.Provider, pr.Number}.key() + "/" + pr.Head
-						found[expectation{change, reg[0], reg[1], reg[2]}] = true
+						found[expectation{change, reg.consumer, reg.revision, reg.assertion}] = true
 					}
 				}
 			}

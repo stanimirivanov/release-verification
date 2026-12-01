@@ -59,8 +59,8 @@ func buildComparisonReplay(input comparisonReplayInput) (comparisonReplay, error
 	if err := decode(&compact, &frozen); err != nil {
 		return comparisonReplay{}, err
 	}
-	if frozen.Version != 1 {
-		return comparisonReplay{}, errors.New("expected a versioned benchmark freeze")
+	if frozen.Version != 1 || !frozen.SchedulerProducer.valid() || !sha256Text(frozen.SchedulerSHA256) {
+		return comparisonReplay{}, errors.New("expected a versioned benchmark freeze with pinned Argus scheduler provenance")
 	}
 	id := episodeID(input.Archive)
 	index := slices.IndexFunc(frozen.Schedules, func(e episodePlan) bool { return e.Episode == id && e.Split == "holdout" })

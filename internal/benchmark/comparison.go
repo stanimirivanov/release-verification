@@ -41,9 +41,14 @@ func calibrationInputs(split splitManifest, archives []archive) (map[string]spli
 	}
 	episodes := map[string]splitEpisode{}
 	var earlier []group
+	seenGroups := map[string]bool{}
 	for _, group := range split.Groups {
+		if group.ID == "" || seenGroups[group.ID] {
+			return nil, nil, fmt.Errorf("invalid or duplicate split group %q", group.ID)
+		}
+		seenGroups[group.ID] = true
 		for _, e := range group.Episodes {
-			if _, ok := episodes[e.ID]; ok || e.ID == "" || group.ID == "" || e.FeatureCutoff.IsZero() {
+			if _, ok := episodes[e.ID]; ok || e.ID == "" || e.FeatureCutoff.IsZero() {
 				return nil, nil, fmt.Errorf("invalid or duplicate split episode %q", e.ID)
 			}
 			switch group.Split {
@@ -73,7 +78,8 @@ func calibrationInputs(split splitManifest, archives []archive) (map[string]spli
 		if err != nil {
 			return nil, nil, err
 		}
-		if reviewed.ArchiveSHA256 != e.ArchiveSHA256 || !reviewed.FeatureCutoff.Equal(e.FeatureCutoff) ||
+		if reviewed.ArchiveSHA256 != e.ArchiveSHA256 || reviewed.EnrollmentSHA256 != e.EnrollmentSHA256 ||
+			reviewed.Cohort != e.Cohort || !reviewed.FeatureCutoff.Equal(e.FeatureCutoff) ||
 			!reviewed.CompletedAt.Equal(*e.CompletedAt) || len(reviewed.Exclusions) != 0 {
 			return nil, nil, fmt.Errorf("archive %q does not match the pinned complete control", id)
 		}
@@ -92,16 +98,17 @@ func beforeCutoff(recorded, cutoff time.Time) bool {
 }
 
 type frozenComparison struct {
-	Version                int           `json:"version"`
-	SplitSHA256            string        `json:"splitSHA256"`
-	SchedulerSHA256        string        `json:"schedulerSHA256"`
-	SchedulerTimeoutMS     int64         `json:"schedulerTimeoutMilliseconds"`
-	FeatureDefinitions     []string      `json:"featureDefinitions"`
-	PrimaryCapPercent      int           `json:"primaryCapPercent"`
-	SensitivityCapPercents []int         `json:"sensitivityCapPercents"`
-	Decision               decisionRule  `json:"decisionRule"`
-	Cohorts                []cohortPlan  `json:"cohorts"`
-	Schedules              []episodePlan `json:"schedules"`
+	Version                int                 `json:"version"`
+	SplitSHA256            string              `json:"splitSHA256"`
+	SchedulerSHA256        string              `json:"schedulerSHA256"`
+	SchedulerProducer      schedulerProvenance `json:"schedulerProducer"`
+	SchedulerTimeoutMS     int64               `json:"schedulerTimeoutMilliseconds"`
+	FeatureDefinitions     []string            `json:"featureDefinitions"`
+	PrimaryCapPercent      int                 `json:"primaryCapPercent"`
+	SensitivityCapPercents []int               `json:"sensitivityCapPercents"`
+	Decision               decisionRule        `json:"decisionRule"`
+	Cohorts                []cohortPlan        `json:"cohorts"`
+	Schedules              []episodePlan       `json:"schedules"`
 }
 
 type decisionRule struct {
@@ -231,6 +238,11 @@ func buildFreeze(input freezeInput) (frozenComparison, error) {
 	}
 	defer clean()
 	result.SchedulerSHA256 = engine.digest
+	result.SchedulerProducer = input.Scheduler.schedulerProvenance
+	controls := make(map[string]reviewedControl, len(archives))
+	for id, archive := range archives {
+		controls[id] = reviewedControl{digest: episodes[id].ArchiveSHA256, enrollment: archive.enrollment}
+	}
 	for _, group := range input.Split.Groups {
 		for _, enrolled := range group.Episodes {
 			p, ready := policies[enrolled.ID]
@@ -238,7 +250,7 @@ func buildFreeze(input freezeInput) (frozenComparison, error) {
 				continue
 			}
 			e := episodes[enrolled.ID]
-			plan, err := planEpisode(engine, p, e, archives, paid[e.ID], caps[e.Cohort])
+			plan, err := planEpisode(engine, p, e, archives, paid[e.ID], caps[e.Cohort], controls, result.SchedulerProducer.ProducerRevision)
 			if err != nil {
 				return frozenComparison{}, fmt.Errorf("episode %q: %w", e.ID, err)
 			}
@@ -255,9 +267,9 @@ func buildFreeze(input freezeInput) (frozenComparison, error) {
 	return result, nil
 }
 
-func planEpisode(engine scheduler, p preparedEpisode, e splitEpisode, archives map[string]archive, paid paidControl, caps map[string]int64) (episodePlan, error) {
+func planEpisode(engine scheduler, p preparedEpisode, e splitEpisode, archives map[string]archive, paid paidControl, caps map[string]int64, controls map[string]reviewedControl, producer string) (episodePlan, error) {
 	orders := orderPolicies(p, e.History, archives)
-	learned, fallback, forceFullModel, err := modelOrder(p, e, orders[dependencyArm])
+	learned, fallback, forceFullModel, err := modelOrder(p, e, orders[dependencyArm], controls, producer)
 	if err != nil {
 		return episodePlan{}, err
 	}

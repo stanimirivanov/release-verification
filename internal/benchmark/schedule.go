@@ -19,7 +19,18 @@ import (
 const orderedRequestVersion = "argus.dev/predictive-ordered-schedule-request/v1"
 const orderedScheduleVersion = "argus.dev/predictive-ordered-schedule/v1"
 
+type schedulerProvenance struct {
+	ProducerRevision string `json:"producerRevision"`
+	RequestVersion   string `json:"requestVersion"`
+	ResponseVersion  string `json:"responseVersion"`
+}
+
+func (p schedulerProvenance) valid() bool {
+	return gitRevision(p.ProducerRevision) && p.RequestVersion == orderedRequestVersion && p.ResponseVersion == orderedScheduleVersion
+}
+
 type schedulerConfig struct {
+	schedulerProvenance
 	Executable string `json:"executable"`
 	SHA256     string `json:"sha256"`
 	TimeoutMS  int64  `json:"timeoutMilliseconds"`
@@ -59,6 +70,7 @@ type orderedSchedule struct {
 	APIVersion     string          `json:"apiVersion"`
 	Mode           string          `json:"mode"`
 	FallbackReason string          `json:"fallbackReason,omitempty"`
+	Order          []string        `json:"order"`
 	RequiredIDs    []string        `json:"requiredIds"`
 	OmittedIDs     []string        `json:"omittedIds"`
 	Selected       []scheduledStep `json:"selected"`
@@ -73,6 +85,9 @@ type scheduler struct {
 }
 
 func pinScheduler(config schedulerConfig) (scheduler, func(), error) {
+	if !config.schedulerProvenance.valid() || !sha256Text(config.SHA256) {
+		return scheduler{}, nil, errors.New("scheduler needs a pinned Argus producer revision, interface versions and SHA-256")
+	}
 	if !filepath.IsAbs(config.Executable) || config.TimeoutMS <= 0 || config.TimeoutMS > 60000 {
 		return scheduler{}, nil, errors.New("scheduler needs an absolute local path, SHA-256 and timeout of at most 60 seconds")
 	}
@@ -112,7 +127,7 @@ func pinScheduler(config schedulerConfig) (scheduler, func(), error) {
 
 func makeScheduleRequest(p preparedEpisode, order []string, capMS int64, fullControl bool) scheduleRequest {
 	request := scheduleRequest{APIVersion: orderedRequestVersion, BudgetMS: capMS, OverheadMS: *p.Estimate.SelectorMS,
-		Order: order, ForceFullControl: fullControl, Checks: []scheduledCheck{}, Environments: []scheduledEnvironment{}}
+		Order: append([]string{}, order...), ForceFullControl: fullControl, Checks: []scheduledCheck{}, Environments: []scheduledEnvironment{}}
 	for _, id := range slices.Sorted(maps.Keys(p.Estimate.Setup)) {
 		request.Environments = append(request.Environments, scheduledEnvironment{ID: id, SetupMS: p.Estimate.Setup[id]})
 	}
@@ -166,7 +181,9 @@ func (b *scheduleOutput) Write(p []byte) (int, error) {
 
 func verifySchedule(req scheduleRequest, result orderedSchedule, checks map[string]check) error {
 	invalid := errors.New("Argus ordered schedule does not match the reviewed portfolio")
-	if result.APIVersion != orderedScheduleVersion || result.OverBudget != (result.EstimatedMS > req.BudgetMS) {
+	if result.APIVersion != orderedScheduleVersion || result.OverBudget != (result.EstimatedMS > req.BudgetMS) ||
+		result.Order == nil || result.RequiredIDs == nil || result.OmittedIDs == nil || result.Selected == nil ||
+		!slices.Equal(req.Order, result.Order) {
 		return invalid
 	}
 	full := result.Mode == "full-control"
@@ -176,7 +193,13 @@ func verifySchedule(req scheduleRequest, result orderedSchedule, checks map[stri
 			return invalid
 		}
 	case "required-over-budget":
-		if !result.OverBudget || req.ForceFullControl || result.FallbackReason != "" || len(result.Selected) != len(result.RequiredIDs) {
+		if !result.OverBudget || req.ForceFullControl || result.FallbackReason != "" ||
+			len(result.RequiredIDs) == 0 || len(result.Selected) != len(result.RequiredIDs) {
+			return invalid
+		}
+	case "overhead-over-budget":
+		if req.OverheadMS <= req.BudgetMS || req.ForceFullControl || result.FallbackReason != "" ||
+			len(result.RequiredIDs) != 0 || len(result.Selected) != 0 {
 			return invalid
 		}
 	case "full-control":
