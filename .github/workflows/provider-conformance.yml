@@ -21,6 +21,8 @@ jobs:
         with:
           go-version-file: go.mod
       - run: test -z "$(gofmt -l cmd pilot internal)"
+      - name: Check staging capture sanitization and scope
+        run: python3 -B -m unittest discover -s scripts -p 'test_perf_staging_capture.py'
       - run: scripts/check-registration.sh
       - run: scripts/check-registered-live.sh
         env:
