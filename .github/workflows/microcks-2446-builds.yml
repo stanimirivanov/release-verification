@@ -1,0 +1,92 @@
+name: Prepare pinned Microcks builds for eligibility review
+on:
+  push:
+    branches: [evidence/m4-microcks-2446-builds]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    name: Prepare ${{ matrix.side }} image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: baseline
+            revision: f757641ed34c64e4d9885c6c1c89abd17580aeff
+          - side: candidate
+            revision: e1a22433df607cf8ed1fe62e7c19d32d610e6587
+    steps:
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: '25'
+          distribution: temurin
+          architecture: x64
+      - name: Fetch and package the exact upstream source
+        env:
+          REVISION: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/microcks-build"
+          mkdir -p "$build/retained"
+          git init -q "$build/source"
+          git -C "$build/source" fetch -q --no-tags --depth=1 https://github.com/microcks/microcks.git "$REVISION"
+          git -C "$build/source" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$build/source" rev-parse HEAD)" = "$REVISION"
+          java -version > "$build/retained/java.txt" 2>&1
+          mvn -version > "$build/retained/maven.txt"
+          cd "$build/source"
+          mvn -B -q -Pprod -DskipTests install
+          mvn -B -q -Pprod -DskipTests -f distro/uber/pom.xml package
+          packages=(distro/uber/target/*-exec.jar)
+          test "${#packages[@]}" = 1
+          install -m 0644 "${packages[0]}" "$build/app.jar"
+      - name: Package the pinned Linux AMD64 build
+        env:
+          SIDE: ${{ matrix.side }}
+          REVISION: ${{ matrix.revision }}
+        run: |
+          set -euo pipefail
+          build="$RUNNER_TEMP/microcks-build"
+          mkdir "$build/image"
+          cp "$build/app.jar" "$build/image/app.jar"
+          cat > "$build/image/Dockerfile" <<'DOCKERFILE'
+          FROM docker.io/library/eclipse-temurin@sha256:4ba7de2d5d53f8e2faad1f04e08b96719bd085c4b65fad0182b9f1a2cf94d259
+          WORKDIR /deployments
+          RUN mkdir data config && chown -R 1001:0 /deployments
+          COPY --chown=1001:0 app.jar /deployments/app.jar
+          ENV SPRING_PROFILES_ACTIVE=uber
+          USER 1001
+          EXPOSE 8080
+          ENTRYPOINT ["java","-jar","/deployments/app.jar"]
+          DOCKERFILE
+          cp "$build/image/Dockerfile" "$build/retained/Dockerfile"
+          docker buildx version > "$build/retained/buildx.txt"
+          docker buildx create --driver docker-container --use --name microcks-benchmark-build
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --output "type=oci,dest=$build/retained/image.tar,name=rv-m4/microcks-$SIDE:$REVISION" \
+            --label "org.opencontainers.image.source=https://github.com/microcks/microcks" \
+            --label "org.opencontainers.image.revision=$REVISION" "$build/image"
+          image="$build/retained/image.tar"
+          manifest=$(tar -xOf "$image" index.json | jq -er '.manifests|select(length==1)|.[0].digest')
+          [[ "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          tar -xOf "$image" "blobs/sha256/${manifest#sha256:}" > "$build/retained/manifest.json"
+          test "$(sha256sum "$build/retained/manifest.json" | cut -d ' ' -f1)" = "${manifest#sha256:}"
+          config=$(jq -er .config.digest "$build/retained/manifest.json")
+          [[ "$config" =~ ^sha256:[0-9a-f]{64}$ ]]
+          tar -xOf "$image" "blobs/sha256/${config#sha256:}" > "$build/retained/config.json"
+          test "$(sha256sum "$build/retained/config.json" | cut -d ' ' -f1)" = "${config#sha256:}"
+          jq -e --arg rev "$REVISION" '.os=="linux" and .architecture=="amd64" and .config.Labels["org.opencontainers.image.revision"]==$rev' "$build/retained/config.json" >/dev/null
+          jq -n --arg side "$SIDE" --arg revision "$REVISION" --arg manifest "$manifest" --arg config "$config" \
+            --arg tree "$(git -C "$build/source" rev-parse 'HEAD^{tree}')" \
+            --arg file "$(sha256sum "$image" | cut -d ' ' -f1)" --arg jar "$(sha256sum "$build/app.jar" | cut -d ' ' -f1)" \
+            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            '{side:$side,revision:$revision,sourceTree:$tree,ociManifest:$manifest,dockerImageID:$config,archiveSHA256:$file,jarSHA256:$jar,buildRun:$run}' > "$build/retained/receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: microcks-2446-${{ matrix.side }}
+          path: ${{ runner.temp }}/microcks-build/retained
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
