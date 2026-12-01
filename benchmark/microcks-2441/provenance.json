@@ -1,0 +1,23 @@
+{
+  "provider": "microcks/microcks",
+  "pullRequest": 2441,
+  "pullRequestURL": "https://github.com/microcks/microcks/pull/2441",
+  "head": "f69b109c8de4e3dd88753e91d8dac6eb7fe810e8",
+  "sourceTree": "34c57837d2600c0ff734fb04318ac8e513476a7d",
+  "baseline": {
+    "revision": "dada0b444657328a0a78161c58bb425bf579af9f",
+    "run": "https://github.com/microcks/microcks/actions/runs/45379623476",
+    "artifact": 14913743280,
+    "archiveSHA256": "sha256:167433af55c69e0c68b95f8f7e52d433fe8171b30f5932b66edaf9bdb6afa604",
+    "ociManifest": "sha256:74521af8056b48c43013fc8911141fd27c88ee3ca1caa85aef0053829a31d39f",
+    "dockerImageID": "sha256:96532f7840997bba3c3de0852a6c0fd3daadbe38c2c2965ec316b7e97ac2120f"
+  },
+  "candidate": {
+    "revision": "8c116398fde3487287827769277fdc05bba3761d",
+    "run": "https://github.com/microcks/microcks/actions/runs/45905382831",
+    "artifact": 15158486509,
+    "archiveSHA256": "sha256:ac755c2b51e2979bdc442d6fd0a2863255e8773ef4e0b976be586bf79b889643",
+    "ociManifest": "sha256:5e68c363562ad7dfaca85d266e1245a50193bb990cd9daa0853be2a1df43338b",
+    "dockerImageID": "sha256:7f4e71e1a1b3e7d8733cada10923907cc6ea5fcba38606e5c23789ab5c388a94"
+  }
+}

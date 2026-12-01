@@ -110,13 +110,25 @@ The independent Argus pilot script publishes fresh local signed fixture registra
 
 The qualification starts fresh loopback-only providers for two executions of each routed check and retains the M2 deliveries under `live/`. The wrapper verifies that none of the qualification attempt identities appear in the primer and that the final reports were written after the enrollment freeze. The continuation assertion passed on both baseline attempts with two pages and the `checkout-smoke` profile. Both candidate attempts stopped at one page and rejected the incomplete snapshot. The optional single-page assertion passed twice on each build. The unavailable runner remained enrolled with zero attempts and an incomplete finding. The three rows reconcile to the discovery snapshot. The M2 runner lacks per-attempt cost telemetry and the whole control did not complete, so the episode contributes pilot evidence only.
 
+## Microcks → Release Verification qualification
+
+Use the [independence review](../benchmark/microcks-2441/independence.md) and [build pins](../benchmark/microcks-2441/provenance.json) to review the natural change. [Microcks PR #2441](https://github.com/microcks/microcks/pull/2441) fixes the outgoing HTTP method for HEAD conformance requests. The upstream baseline workflow built the PR's exact base. The candidate workflow built its upstream squash commit. The PR head and squash commit have the same source tree and sole parent, so the candidate build contains the exact PR change against the recorded baseline. There is one lineage group, for the upstream PR itself. [PR head commit](https://github.com/microcks/microcks/commit/f69b109c8de4e3dd88753e91d8dac6eb7fe810e8), [candidate build commit](https://github.com/microcks/microcks/commit/8c116398fde3487287827769277fdc05bba3761d)
+
+Download the original upstream Actions ZIP archives through the authenticated repository artifact API using the IDs in the build pins. Retain the original provider PR, commit and build receipts with the archive. The runner verifies both ZIP digests before enrollment, checks the OCI manifest or config ID reported by the local Docker image store, and records the canonical manifest digests in the live comparison. Use Linux amd64, the Go toolchain from `go.mod`, Docker, `jq`, `unzip` and `ssh-keygen`.
+
+```sh
+scripts/check-microcks-benchmark.sh BASELINE.zip CANDIDATE.zip NEW_PRIVATE_EVIDENCE_DIRECTORY
+```
+
+The wrapper publishes the exact conformance runner's digest as the consumer and assertion revision, records the signed registration and complete discovery snapshot, and freezes the one required assertion, seed, environment and starting conditions. Every attempt starts fresh Catalog endpoints and a fresh upstream container. It checks the two valid OpenAPI examples and the two invalid controls from the existing conformance policy. The upstream archives contain native images, which support the OpenAPI check. Groovy dispatch requires a JVM image. The assertion covers Catalog pagination conformance. The upstream HEAD fix itself is outside that assertion. [Microcks native dispatcher support](https://microcks.io/blog/microcks-1.13.0-release/)
+
+The wrapper runs two distinct pairs and retains the attempt deliveries, reports and original costless M2 archive. It verifies an intentionally wrong candidate digest produces an incomplete control, and checks that the original archive is excluded from the natural split until its paid attempt records are imported. Run the paid cost import above with the original same-run receipt before admitting the archive. Rebuild the archive from `enrollment.json` with `rv benchmark archive`, then recreate the split to reproduce the original episode and archive digests. Preserve that costless archive alongside the result of the paid import.
+
 ## Pair inventory and natural history
 
 | Provider → consumer | Available evidence | Natural controls admitted |
 | --- | --- | --- |
 | Perfeng Control Plane → Argus | Pinned M2 catalog pilot, including the repeatable continuation break, passing single-page control and unavailable runner above. | 0 |
-| Microcks → Release Verification | The independently maintained Microcks runtime runs in Release Verification's `TestPackagedReplay` and provider conformance CI. The current pin is `quay.io/microcks/microcks-uber:1.16.0@sha256:0e487a792d542595fe718ec278d22ad9f5f954bb2d84446388d570ca4452b618`. Upstream releases 1.16.0, 1.15.0, 1.14.0 and 1.13.2 are candidates for historical intake. [Upstream release history](https://github.com/microcks/microcks/releases) | 0 |
-
-Historical enrollment for Microcks still needs the provider PR and lineage crosswalk, trusted baseline and candidate image digests, a consumer-owner-approved pinned replay assertion and discovery snapshot, and original paired live attempts covering the eligible checks with completion times and runner costs. Collect consecutive eligible provider changes prospectively if those records are unavailable.
+| Microcks → Release Verification | The exact upstream #2441 build pair has a repeatable [conformance enrollment](#microcks--release-verification-qualification). Historical releases 1.16.0, 1.15.0, 1.14.0 and 1.13.2 remain intake candidates pending the original exact PR, build, assertion, control and paid evidence. [Upstream release history](https://github.com/microcks/microcks/releases) | 0 |
 
 The qualified archive has **0 of 50** complete natural holdout PR groups and **0 of 20** groups with confirmed breaks, with **0 of 2** qualifying pairs represented in natural holdout. The known Perfeng → Argus break remains visible in the pilot cohort.
