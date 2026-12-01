@@ -92,11 +92,16 @@ python3 -B scripts/perf_staging_capture.py --provider "$PERFENG_TEST" \
 Set `PERFENG_TEST` and `ARGUS_PILOT` to the desired executable paths before
 building, and create the `evidence` parent directory before capturing. The
 recorder starts one disposable Perfeng test process and one loopback reverse
-proxy. Perfeng generates the snapshot when Argus makes the first request. The
-proxy forwards only the scoped read-only principal's initial catalog GET, with
-no query or request body. It passes the staging response to the real Argus
-reader unchanged and projects a copy in memory against the pinned synthetic
-seed. [Pre-persistence sanitization decision](docs/adr/0004-sanitize-staging-captures-before-persistence.md)
+proxy. It copies the supplied executables to a private working directory and
+records the digests of the copies it runs. The seed is supplied through an
+anonymous memory-backed file so provider startup stays bounded. Perfeng
+generates the snapshot when Argus makes the first request. This fixture uses
+the Perfeng catalog HTTP handler and a synthetic read-only principal with
+disposable in-memory state. Deployed identity and registry integration are
+outside this qualification. The proxy forwards only the scoped read-only
+principal's initial catalog GET, with no query or request body. It passes the
+staging response to the real Argus reader unchanged and projects a copy in
+memory against the pinned synthetic seed. [Pre-persistence sanitization decision](docs/adr/0004-sanitize-staging-captures-before-persistence.md)
 
 Argus verifies the sanitized body with the same assertion and the same two
 clock readings. The output directory appears after both observations pass and
@@ -112,9 +117,10 @@ their results agree. It contains:
   final freshness check time, both in UTC and at the precision observed by Argus.
 
 A refusal, missing exchange, stale snapshot or disagreement exits nonzero and
-leaves no capture directory. The working directory and its generated proxy
-configuration are removed when the command ends. Raw flow dumps and
-request-level logs are disabled for the recorder.
+leaves no capture directory. The provider and recorder process groups are
+stopped at the end of each run, including failed or interrupted runs. The
+working directory and its executable copies and proxy configuration are
+removed. Raw flow dumps and request-level logs are disabled for the recorder.
 
 Run the local qualification with the same binaries. It checks the real
 passing traversal and the sanitized working files and exports for synthetic

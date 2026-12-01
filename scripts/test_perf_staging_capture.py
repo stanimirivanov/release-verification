@@ -1,16 +1,30 @@
+from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
+from textwrap import dedent
 import unittest
 import uuid
 
 from perf_staging_capture import (
-    CatalogRecorder, CaptureError, capture, encoded, file_sha256, instant, record, sanitize_page,
+    CatalogRecorder, CaptureError, bounded_process, capture, encoded, file_sha256, instant,
+    record, recorder_exited, sanitize_page,
 )
+
+
+def executable(directory, name, source):
+    path = directory / name
+    path.write_text(f"#!{sys.executable}\n" + dedent(source))
+    path.chmod(0o700)
+    return path
 
 
 class SanitizedPageTest(unittest.TestCase):
@@ -74,6 +88,46 @@ class RecorderScopeTest(unittest.TestCase):
                 self.assertFalse(recorder.accepts(*request))
 
 
+class RecorderProcessTest(unittest.TestCase):
+    def test_crashed_recorder_cleans_up_its_reader(self):
+        script = """
+            import os, signal
+            if os.fork():
+                os._exit(1)
+            signal.alarm(10)
+            signal.pause()
+        """
+        with bounded_process([sys.executable, "-c", dedent(script)], stdout=subprocess.PIPE) as proxy:
+            self.assertFalse(recorder_exited(proxy, timeout=3))
+            status = os.waitid(os.P_PID, proxy.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            self.assertIsNotNone(status)
+            self.assertEqual(status.si_status, 1)
+            reader_output = os.dup(proxy.stdout.fileno())
+            self.addCleanup(os.close, reader_output)
+        with selectors.DefaultSelector() as ready:
+            ready.register(reader_output, selectors.EVENT_READ)
+            if not ready.select(3):
+                with suppress(ProcessLookupError):
+                    os.killpg(proxy.pid, signal.SIGKILL)
+                self.fail("reader survived its failed recorder")
+            self.assertEqual(os.read(reader_output, 1), b"")
+
+    def test_provider_can_start_without_consuming_the_seed(self):
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        provider = executable(scratch, "provider", """
+            import signal
+            signal.alarm(8)
+            print('http://127.0.0.1:8000/v1/performance-catalog', flush=True)
+            signal.pause()
+        """)
+        proxy = executable(scratch, "proxy", """
+            from pathlib import Path
+            Path('result.json').write_text('{}')
+        """)
+        result = record(proxy, provider, provider, scratch, [], b" " * (2 << 20), "fixture-token", "fixture-marker")
+        self.assertEqual(result, {})
+
+
 INPUTS = ("RV_STAGING_PROVIDER", "RV_STAGING_READER", "RV_STAGING_SEED")
 MITMDUMP = shutil.which("mitmdump")
 
@@ -91,7 +145,7 @@ class StagingQualificationTest(unittest.TestCase):
             if file.is_file():
                 data = file.read_bytes()
                 for marker in markers:
-                    self.assertNotIn(marker.encode(), data, file.name)
+                    self.assertFalse(marker.encode() in data, "recorder persisted disallowed evidence")
 
     def test_real_capture_exports_only_one_bound_sanitized_exchange(self):
         before = datetime.now(timezone.utc)
@@ -136,6 +190,33 @@ class StagingQualificationTest(unittest.TestCase):
         self.assertLessEqual(validation, freshness)
         self.assertLess(freshness, expiry)
         self.assertLessEqual(freshness, instant(after.isoformat().replace("+00:00", "Z")))
+
+        fixture = encoded({"response": page, "validationTimes": meta["validationTimes"]})
+        at_limit = fixture.ljust(3 << 20, b" ")
+        for suffix, expected in ((b"", 0), (b"{}", 1), (b" ", 1)):
+            with self.subTest(suffix=suffix):
+                attempt = subprocess.run([self.reader, "--staging-verify"], input=at_limit + suffix,
+                                         capture_output=True, timeout=5)
+                self.assertEqual(attempt.returncode, expected)
+                if expected:
+                    self.assertFalse(bool(attempt.stdout), "rejected fixture produced an observation")
+
+    def test_uses_the_reader_snapshot_after_the_caller_replaces_its_binary(self):
+        scratch = Path(self.temp)
+        reader = scratch / "caller-reader"
+        shutil.copyfile(self.reader, reader)
+        reader.chmod(0o700)
+        replacement = executable(scratch, "replacement", "raise SystemExit(1)\n")
+        proxy = executable(scratch, "proxy", f"""
+            import os, sys
+            os.replace({str(replacement)!r}, {str(reader)!r})
+            os.execv({MITMDUMP!r}, [{MITMDUMP!r}, *sys.argv[1:]])
+        """)
+        capture(proxy, self.provider, reader, self.seed, self.out, marker=self.marker)
+        meta = json.loads((self.out / "traversal.json").read_bytes())
+        self.assertEqual(meta["readerRevision"], file_sha256(self.reader))
+        self.assertEqual(meta["assertionRevision"], file_sha256(self.reader))
+        self.assertNotEqual(meta["readerRevision"], file_sha256(reader))
 
     def test_recorder_working_files_exclude_wire_values(self):
         scratch = Path(self.temp)

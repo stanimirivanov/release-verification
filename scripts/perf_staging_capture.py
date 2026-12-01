@@ -3,7 +3,7 @@
 
 import argparse
 import asyncio
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -19,7 +19,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
-from time import monotonic
+from time import monotonic, sleep
 import uuid
 
 
@@ -230,8 +230,32 @@ def bounded_process(args, **kwargs):
         try:
             yield child
         finally:
-            if child.poll() is None:
+            # The unreaped leader reserves the group ID even if it crashed
+            # before its reader exited. Popen reaps it after group cleanup.
+            with suppress(ProcessLookupError):
                 os.killpg(child.pid, signal.SIGKILL)
+
+
+def recorder_exited(child, timeout):
+    """Check the exit status without reaping the recorder's group leader."""
+    deadline = monotonic() + timeout
+    while True:
+        status = os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+        if status is not None:
+            return status.si_code == os.CLD_EXITED and status.si_status == 0
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            return False
+        sleep(min(remaining, 0.05))
+
+
+@contextmanager
+def provider_seed(seed):
+    """Supply the seed in memory without waiting for the provider to read."""
+    with os.fdopen(os.memfd_create("perfeng-catalog-seed", os.MFD_CLOEXEC), "w+b") as stream:
+        stream.write(seed)
+        stream.seek(0)
+        yield stream
 
 
 def provider_endpoint(pipe):
@@ -256,11 +280,10 @@ def record(mitmdump, provider, reader, scratch, approved_items, seed, token, mar
     env = child_env(scratch)
     provider_env = dict(env, PERFENG_CATALOG_PILOT="staging-single", PERFENG_CATALOG_STAGING_TOKEN=token,
                         PERFENG_CATALOG_STAGING_MARKER=marker)
-    # The seed moves through an anonymous pipe, including during qualification.
-    with bounded_process([provider, "-test.run=^TestServeCatalogPilot$"], env=provider_env, cwd=scratch,
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE) as upstream:
-        upstream.stdin.write(seed)
-        upstream.stdin.close()
+    with provider_seed(seed) as source, bounded_process(
+        [provider, "-test.run=^TestServeCatalogPilot$"], env=provider_env, cwd=scratch,
+        stdin=source, stdout=subprocess.PIPE,
+    ) as upstream:
         origin = provider_endpoint(upstream.stdout)
         args = [mitmdump, "--mode", f"reverse:{origin}", "--listen-host", "127.0.0.1", "--listen-port", "0",
                 "--quiet", "--set", f"confdir={scratch / 'mitm'}", "--set", "command_history=false",
@@ -272,7 +295,7 @@ def record(mitmdump, provider, reader, scratch, approved_items, seed, token, mar
         proxy_env = dict(env, RV_CATALOG_CAPTURE_CONTROL=json.dumps(boundary), RV_CATALOG_CAPTURE_TOKEN=token)
         with bounded_process(args, env=proxy_env, cwd=scratch, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL) as proxy:
-            if proxy.wait(timeout=45) != 0:
+            if not recorder_exited(proxy, timeout=45):
                 raise CaptureError("recorder did not finish")
     result = json.loads((scratch / "result.json").read_bytes())
     if result.get("failure") == "sanitization changed the Argus assertion":
@@ -287,6 +310,14 @@ def file_sha256(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def snapshot_executable(source, target):
+    if not os.access(source, os.X_OK):
+        raise CaptureError("staging executable is not executable")
+    shutil.copyfile(source, target)
+    target.chmod(0o500)
+    return file_sha256(target)
+
+
 def capture(mitmdump, provider, reader, seed_path, out, *, qualification_seed=None, marker=None):
     """Publish the sanitized HAR and traversal together after the paired assertion."""
     with seed_path.open("rb") as stream:
@@ -296,14 +327,17 @@ def capture(mitmdump, provider, reader, seed_path, out, *, qualification_seed=No
     if out.exists():
         raise CaptureError("output directory already exists")
     approved_items = [item for page in json.loads(seed) for item in page["items"]]
-    provider_sha, reader_sha = file_sha256(provider), file_sha256(reader)
     token = "rv-catalog-" + secrets.token_hex(24)
     marker = marker or "rv-catalog-marker-" + secrets.token_hex(16)
     with tempfile.TemporaryDirectory(prefix=".staging-capture-", dir=out.parent) as temp:
         scratch = Path(temp)
-        result = record(mitmdump, provider, reader, scratch, approved_items, qualification_seed or seed, token, marker)
-        if (provider_sha, reader_sha) != (file_sha256(provider), file_sha256(reader)):
-            raise CaptureError("staging executable changed during capture")
+        binaries = scratch / "binaries"
+        binaries.mkdir(mode=0o700)
+        provider_copy, reader_copy = binaries / "provider", binaries / "reader"
+        provider_sha = snapshot_executable(provider, provider_copy)
+        reader_sha = snapshot_executable(reader, reader_copy)
+        result = record(mitmdump, provider_copy, reader_copy, scratch, approved_items,
+                        qualification_seed or seed, token, marker)
         har = encoded(result["har"])
         metadata = {
             "schemaVersion": 1,
