@@ -1,0 +1,21 @@
+name: M4 upstream build access preflight
+on:
+  push:
+    branches: [evidence/m4-upstream-artifact-preflight]
+permissions:
+  actions: read
+jobs:
+  artifact:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Check upstream artifact API access
+        env:
+          RUNNER_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for artifact in 14913743280 15158486509; do
+            http=$(curl -sS -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $RUNNER_TOKEN" \
+              "https://api.github.com/repos/microcks/microcks/actions/artifacts/$artifact/zip")
+            printf "%s %s\n" "$artifact" "$http"
+          done
