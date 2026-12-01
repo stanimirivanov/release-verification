@@ -6,7 +6,7 @@ if [[ $# != 2 || ! $1 =~ ^[0-9a-f]{40}$ || ! $2 =~ ^[0-9a-f]{64}$ ]]; then
 fi
 revision=$1
 digest=$2
-if ! git merge-base --is-ancestor "$revision" HEAD; then
+if [[ $(git cat-file -t "$revision" 2>/dev/null) != commit ]] || ! git merge-base --is-ancestor "$revision" HEAD; then
   echo 'The registration commit must be in the publisher checkout history' >&2
   exit 1
 fi

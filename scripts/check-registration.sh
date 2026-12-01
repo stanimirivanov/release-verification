@@ -183,6 +183,8 @@ git add benchmark/microcks-registration.json
 git commit -qm 'Review the scoped registration'
 approved_commit=$(git rev-parse HEAD)
 approved_digest=$(sha256sum ../publisher-approved.json | cut -d ' ' -f 1)
+git tag -a reviewed-registration -m 'Annotated tag for the approved commit' "$approved_commit"
+reject bash "$publisher_source" "$(git rev-parse refs/tags/reviewed-registration)" "$approved_digest"
 jq '.provider="other/provider"' ../publisher-approved.json > benchmark/microcks-registration.json
 bash "$publisher_source" "$approved_commit" "$approved_digest" | cmp ../publisher-approved.json -
 reject bash "$publisher_source" "$approved_commit" "$(printf '%064d' 0)"
@@ -190,6 +192,11 @@ git commit -qam 'Use a different provider'
 other_commit=$(git rev-parse HEAD)
 other_digest=$(sha256sum benchmark/microcks-registration.json | cut -d ' ' -f 1)
 reject bash "$publisher_source" "$other_commit" "$other_digest"
+cp ../publisher-approved.json benchmark/microcks-registration.json
+printf '\n' >> benchmark/microcks-registration.json
+git commit -qam 'Review a later scoped registration'
+later_commit=$(git rev-parse HEAD)
+later_digest=$(sha256sum benchmark/microcks-registration.json | cut -d ' ' -f 1)
 git checkout -q --detach "$approved_commit"
-reject bash "$publisher_source" "$other_commit" "$other_digest"
+reject bash "$publisher_source" "$later_commit" "$later_digest"
 echo 'Protected registration publisher scope and source checks passed.'

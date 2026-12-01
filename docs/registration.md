@@ -48,7 +48,7 @@ gh workflow run registration-publisher.yml --repo stanimirivanov/release-verific
   -f revision="$REVIEWED_COMMIT" -f document_sha256="$REVIEWED_DOCUMENT_SHA256"
 ```
 
-The request dispatches a separate run as GitHub Actions so the owner can review it with self-review blocked. Approve the `registration-publisher` environment job after checking the linked commit, exact document digest, and preview. Download `signed-microcks-registration` from that run and give the registry operator the envelope and immutable run reference. The operator publishes it through the normal registry entry point and retains the receipt. Before starting a natural control, review the eligibility snapshot from trusted discovery. [GitHub environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
+The request dispatches a separate run as GitHub Actions so the owner can review it with self-review blocked. Approve the `registration-publisher` environment job after checking the linked publisher workflow revision, registration commit, exact document digest, and preview. Download `signed-microcks-registration` from that run and give the registry operator the envelope and immutable run reference. The operator publishes it through the normal registry entry point and retains the receipt. Before starting a natural control, review the eligibility snapshot from trusted discovery. [GitHub environment protection](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)
 
 ## Registry operator
 

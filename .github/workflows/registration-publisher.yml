@@ -62,6 +62,8 @@ jobs:
           go run ./cmd/rv registration preview < "$RUNNER_TEMP/registration.json"
           printf 'Review [the registration](%s/%s/blob/%s/benchmark/microcks-registration.json) at SHA-256 `%s` before approving.\n' \
             "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$REVISION" "$DOCUMENT_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Publisher workflow [checkout](%s/%s/tree/%s).\n' \
+            "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
 
   sign:
     needs: preview
