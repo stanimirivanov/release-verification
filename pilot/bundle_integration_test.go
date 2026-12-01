@@ -13,13 +13,9 @@ import (
 	microcks "microcks.io/testcontainers-go"
 )
 
-// Verify provenance before staging the files that Microcks will import.
-func unpackPilot(t *testing.T, archive []byte) (string, *catalogBundle) {
+// Only stage the members used by Microcks, from an already validated bundle.
+func stageCatalogBundle(t *testing.T, bundle *catalogBundle) string {
 	t.Helper()
-	bundle, err := readCatalogBundle(archive)
-	if err != nil {
-		t.Fatalf("incomplete: %v", err)
-	}
 	dir := t.TempDir()
 	names := []string{"catalog.openapi.yaml", "replay-metadata.yaml"}
 	for _, source := range bundle.manifest.Sources {
@@ -30,7 +26,7 @@ func unpackPilot(t *testing.T, archive []byte) (string, *catalogBundle) {
 			t.Fatal(err)
 		}
 	}
-	return dir, bundle
+	return dir
 }
 
 func TestPackagedReplay(t *testing.T) {
@@ -57,7 +53,11 @@ func TestPackagedReplay(t *testing.T) {
 	if err != nil || !bytes.Equal(bundle, again) || digest(bundle) != digest(again) {
 		t.Fatal("bundle did not reproduce", err)
 	}
-	dir, packaged := unpackPilot(t, bundle)
+	packaged, err := readCatalogBundle(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := stageCatalogBundle(t, packaged)
 	for i, capture := range packaged.captures {
 		t.Run("replay-"+capture.Variant, func(t *testing.T) {
 			ctx := t.Context()

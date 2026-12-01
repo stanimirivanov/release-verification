@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"net/url"
 	"os"
@@ -31,7 +32,10 @@ type Capture struct {
 	Exchanges []Exchange `json:"exchanges"`
 }
 
-const catalogScenario = "catalog pagination / category=selected"
+const (
+	catalogScenario     = "catalog pagination / category=selected"
+	maxBundleMemberSize = 1 << 20
+)
 
 var catalogVariants = [2]string{"baseline", "candidate"}
 
@@ -114,6 +118,9 @@ func writeBundleArchive(files []bundleFile) ([]byte, error) {
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 	for _, file := range files {
+		if len(file.data) > maxBundleMemberSize {
+			return nil, fmt.Errorf("archive member %q exceeds %d bytes", file.name, maxBundleMemberSize)
+		}
 		h := tar.Header{Name: file.name, Size: int64(len(file.data)), Mode: 0644, Format: tar.FormatUSTAR}
 		if err := tw.WriteHeader(&h); err != nil {
 			return nil, err
@@ -134,20 +141,27 @@ func writeBundleArchive(files []bundleFile) ([]byte, error) {
 // WriteBundle publishes only complete archives, including for concurrent callers.
 func WriteBundle(dir string, data []byte) (string, error) {
 	name := filepath.Join(dir, digest(data)+".tar.gz")
-	tmp, err := os.CreateTemp(dir, ".catalog-*")
-	if err != nil {
+	if err := writeArtifact(name, data); err != nil {
 		return "", err
+	}
+	return name, nil
+}
+
+func writeArtifact(name string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(name), ".catalog-*")
+	if err != nil {
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	_, writeErr := tmp.Write(data)
 	closeErr := tmp.Close()
 	if writeErr != nil {
-		return "", writeErr
+		return writeErr
 	}
 	if closeErr != nil {
-		return "", closeErr
+		return closeErr
 	}
-	return name, os.Rename(tmp.Name(), name)
+	return os.Rename(tmp.Name(), name)
 }
 
 const canonicalCatalogURL = "https://catalog.invalid/items?category=selected"
@@ -229,7 +243,7 @@ func catalogHAR(trace []Exchange, omit fieldSelection) ([]byte, error) {
 // sanitizePage validates the original response with exact JSON field names,
 // then retains the public pagination fields and the synthetic scan count.
 func sanitizePage(body []byte) (map[string]any, string, error) {
-	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(body))
+	value, err := decodeCatalogPage(body)
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid catalog response JSON: %w", err)
 	}
@@ -280,11 +294,11 @@ func compareCatalogPages(expected, replay []Exchange) error {
 	}
 	for i, got := range replay {
 		want := expected[i]
-		gotPage, err := jsonschema.UnmarshalJSON(bytes.NewReader(got.Body))
+		gotPage, err := decodeCatalogPage(got.Body)
 		if err != nil {
 			return fmt.Errorf("invalid replay page %d: %w", i+1, err)
 		}
-		wantPage, err := jsonschema.UnmarshalJSON(bytes.NewReader(want.Body))
+		wantPage, err := decodeCatalogPage(want.Body)
 		if err != nil {
 			return fmt.Errorf("invalid source page %d: %w", i+1, err)
 		}
@@ -293,4 +307,13 @@ func compareCatalogPages(expected, replay []Exchange) error {
 		}
 	}
 	return nil
+}
+
+// Validate the full JSON value before converting objects to maps. The schema
+// decoder preserves number precision but would silently merge duplicate names.
+func decodeCatalogPage(body []byte) (any, error) {
+	if _, err := jsontext.NewDecoder(bytes.NewReader(body)).ReadValue(); err != nil {
+		return nil, err
+	}
+	return jsonschema.UnmarshalJSON(bytes.NewReader(body))
 }

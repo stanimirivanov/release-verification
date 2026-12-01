@@ -31,7 +31,7 @@ Each pair uses one consumer binary, a fresh provider process for each attempt, a
 
 ## Package and replay provider captures
 
-Use the evidence directory from the provider verification run. The command prints the path of the archive, named for the SHA-256 of its compressed bytes.
+Use the `baseline.json` and `candidate.json` files from the provider conformance run. Their exchanges include a JSON `body`. The exact comparison evidence uses `bodyBase64` to preserve the original HTTP response bytes and serves as a record of what the producer read. The command prints the path of the archive, named for the SHA-256 of its compressed bytes.
 
 ```sh
 go run ./cmd/package-catalog -evidence "$RV_EVIDENCE_DIR" -out "$RV_EVIDENCE_DIR"
@@ -39,7 +39,7 @@ go run ./cmd/package-catalog -evidence "$RV_EVIDENCE_DIR" -out "$RV_EVIDENCE_DIR
 
 The archive contains the shared OpenAPI contract, separate baseline and candidate HAR files, Microcks dispatch metadata, and a versioned manifest. Packaging validates each original body against the contract before selecting the item IDs, optional continuation cursor, and synthetic scan count. It substitutes `page-1` for the continuation cursor in the response and following request. The canonical host, entry timestamps and archive headers make the output reproducible.
 
-The v2 manifest identifies the scenario and pins the contract, provider binaries, sanitized source exchanges and HAR assignments by SHA-256. The sanitized source files retain the full allowed response before reduction. Replay validates the manifest before importing its assigned HARs. Historical v1 bundles still replay with their pinned runner and evidence. The current reader reports that their raw capture is unavailable because v1 recorded only a source description.
+The v2 manifest identifies the scenario and pins the contract, provider binaries, sanitized source exchanges and HAR assignments by SHA-256. The sanitized source files retain the full allowed response before reduction. Before importing, replay checks that both HARs derive byte-for-byte from their assigned sanitized sources using the same allowed field deletions. The broken-import control uses a historical v1 manifest to exercise Microcks’ own import failure path.
 
 For each variant, start a fresh Microcks instance, import `catalog.openapi.yaml` as the primary artifact, then import that variant's HAR and finally `replay-metadata.yaml` as secondary artifacts. Applying the dispatcher last restricts responses to that capture. Run `go test -count=1 -v ./pilot -run '^TestPackagedReplay$'` to exercise this sequence with the live providers offline during replay. With `RV_EVIDENCE_DIR` set, the test retains the verified archive.
 
@@ -55,12 +55,14 @@ The pilot tries two field deletions. Removing the optional synthetic scan count 
 
 Provider CI runs three fresh live matrices and their Microcks replays. It generates `pagination-case.json` from each accepted reduction. The case pins the fixture digest, runner revision, consumer binaries and live assertions. The provider and consumer workflows both execute it with `rv replay`. A verified replay can contain a failing consumer assertion. For the original Storefront, the expected IDs are `["B"]` and the candidate returns `[]`.
 
-Download the provider run’s `catalog-provider-evidence` artifact under `evidence/`, check out the runner revision shown in its job summary, and use the SHA-256 printed there. From the repository root, run:
+Download the provider run’s `catalog-provider-evidence` artifact under `evidence/`. Check out the exact `runnerRevision` in `pagination-case.json` and use the case’s `bundleSHA256`. This also applies to historical v1 archives. Use the original Go build environment to reproduce the pinned client binaries. From the repository root, run:
 
 ```sh
 go run ./cmd/rv replay --bundle "evidence/run-3/$SHA256.tar.gz" --sha256 "$SHA256" --out replay-result
 ```
 
-Replay starts isolated Microcks containers and rebuilds the three pinned clients. It requires Docker and the producer’s Go build environment. The JSON verdict in `replay-result/shared-regression.json` records each simulated outcome. A digest mismatch, failed import, missing output or disagreement produces incomplete evidence and a nonzero exit. The provider artifact retains the per-run live and replay evidence and reduced archives. Each producer run also saves the exact synthetic source exchanges in `captures/`, with response bodies encoded as base64 to preserve their bytes. The run’s `capture-provenance.json` links the raw file digests to the sanitized source digests in the manifest. The consumer replay artifact contains the sanitized archive and case only.
+Replay starts isolated Microcks containers and rebuilds the three pinned clients. It requires Docker and the producer’s Go build environment. The JSON verdict in `replay-result/shared-regression.json` records each simulated outcome. A digest mismatch, failed import, missing output or disagreement produces incomplete evidence and a nonzero exit. The provider artifact retains the per-run live and replay evidence and reduced archives. Each producer run saves the exact synthetic source exchanges in `captures/<raw-sha256>.json`. Its `captureProvenanceIndex` in `consumer-reduction.json` names the index under `capture-provenance/<original-bundle-sha256>/<index-sha256>.json`. The index links raw files to the sanitized source digests. Reusing an output directory can advance `capture-provenance.json` to the latest index while earlier digest-addressed indices and captures remain available. The consumer replay artifact contains the sanitized archive and case only.
+
+When the current reader examines a valid v1 bundle, `replay.captureProvenance` records `historical raw capture unavailable`. A runner revision mismatch still produces an incomplete result before building the clients or starting Microcks. Use the archived case and bundle with the original pinned checkout to execute that replay.
 
 For one fresh producer case, run `go run ./cmd/rv compare --out evidence/run-1`. For an independent Actions rerun, dispatch **Consumer pagination replay** at the producer revision with its run ID, artifact ID and reduced bundle SHA-256. The provider workflow also calls this consumer workflow automatically after uploading the artifact.

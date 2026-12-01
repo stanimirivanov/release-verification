@@ -58,6 +58,8 @@ func TestPackageCatalogValidatesOriginalResponse(t *testing.T) {
 		{"absent cursor", `{"items":["B"]}`, `{"items":["B"]}`},
 		{"empty string cursor", `{"items":["B"],"nextCursor":""}`, `{"items":["B"],"nextCursor":""}`},
 		{"null cursor", `{"items":["B"],"nextCursor":null}`, ""},
+		{"duplicate response field", `{"items":["unexpected"],"items":["B"]}`, ""},
+		{"escaped duplicate nested response field", `{"items":["B"],"extra":{"n":1,"\u006e":2}}`, ""},
 		{"mis-cased required key", `{"Items":["B"]}`, ""},
 		{"unrelated fields", `{"items":["B"],"NextCursor":42,"private":"secret"}`, `{"items":["B"]}`},
 	} {
@@ -173,20 +175,13 @@ func TestReadCatalogBundleValidatesManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name   string
-		change func(*bundleManifest, map[string][]byte)
-		valid  bool
+		name         string
+		change       func(*bundleManifest, map[string][]byte)
+		manifestJSON func([]byte) []byte
+		valid        bool
 	}{
 		{name: "intact", valid: true},
-		{name: "v1 archive", valid: true, change: func(m *bundleManifest, files map[string][]byte) {
-			m.Version = 1
-			for i := range m.Sources {
-				source := &m.Sources[i]
-				delete(files, source.Capture)
-				source.Capture, source.CaptureSHA, source.HARSHA = "", "", ""
-				source.Origin = "live reference client / " + source.Variant + ".json"
-			}
-		}},
+		{name: "v1 archive", valid: true, change: useLegacyManifest},
 		{name: "unsupported version", change: func(m *bundleManifest, _ map[string][]byte) { m.Version = 9 }},
 		{name: "wrong scenario", change: func(m *bundleManifest, _ map[string][]byte) { m.Scenario = "different" }},
 		{name: "wrong contract digest", change: func(m *bundleManifest, _ map[string][]byte) { m.Contract = strings.Repeat("a", 64) }},
@@ -198,6 +193,30 @@ func TestReadCatalogBundleValidatesManifest(t *testing.T) {
 		}},
 		{name: "swapped HAR bytes", change: func(_ *bundleManifest, files map[string][]byte) {
 			files["baseline.har"], files["candidate.har"] = files["candidate.har"], files["baseline.har"]
+		}},
+		{name: "swapped HAR bytes with updated digests", change: func(m *bundleManifest, files map[string][]byte) {
+			files["baseline.har"], files["candidate.har"] = files["candidate.har"], files["baseline.har"]
+			for i := range m.Sources {
+				source := &m.Sources[i]
+				source.HARSHA = digest(files[source.HAR])
+			}
+		}},
+		{name: "different reductions on each side", change: func(m *bundleManifest, files map[string][]byte) {
+			reduced, err := packageCatalog(captures[0], captures[1], fieldSelection{scannedCount: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			files["candidate.har"] = testBundleMembers(t, reduced)["candidate.har"]
+			m.Sources[1].HARSHA = digest(files["candidate.har"])
+		}},
+		{name: "duplicate manifest version", manifestJSON: func(data []byte) []byte {
+			return bytes.Replace(data, []byte(`"version":2`), []byte(`"version":1,"version":2`), 1)
+		}},
+		{name: "duplicate manifest source field", manifestJSON: func(data []byte) []byte {
+			return bytes.Replace(data, []byte(`"variant":"candidate"`), []byte(`"variant":"baseline","varia\u006et":"candidate"`), 1)
+		}},
+		{name: "case alias for manifest source field", manifestJSON: func(data []byte) []byte {
+			return bytes.Replace(data, []byte(`"variant":"candidate"`), []byte(`"Variant":"baseline","variant":"candidate"`), 1)
 		}},
 		{name: "missing source", change: func(m *bundleManifest, files map[string][]byte) { delete(files, m.Sources[0].Capture) }},
 		{name: "wrong source digest", change: func(m *bundleManifest, _ map[string][]byte) {
@@ -217,6 +236,9 @@ func TestReadCatalogBundleValidatesManifest(t *testing.T) {
 			files["manifest.json"], err = json.Marshal(manifest)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.manifestJSON != nil {
+				files["manifest.json"] = tc.manifestJSON(files["manifest.json"])
 			}
 			var members []bundleFile
 			for name, data := range files {
@@ -257,5 +279,36 @@ func TestFullCatalogPageComparison(t *testing.T) {
 				t.Fatalf("agrees = %v, got %v", tc.agrees, err)
 			}
 		})
+	}
+}
+
+func TestPackageCatalogEnforcesReadableMemberSize(t *testing.T) {
+	captures := catalogCaptures()
+	captures[0].Exchanges[0].Body = []byte(`{"items":[` + strings.Repeat(`"B",`, 1<<18) + `"B"]}`)
+	if _, err := PackageCatalog(captures[0], captures[1]); err == nil {
+		t.Fatal("oversized bundle member was packaged")
+	}
+}
+
+func TestReadCatalogBundleAcceptsEachReduction(t *testing.T) {
+	captures := catalogCaptures()
+	for _, omit := range []fieldSelection{{}, {scannedCount: true}, {nextCursor: true}, {scannedCount: true, nextCursor: true}} {
+		archive, err := packageCatalog(captures[0], captures[1], omit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readCatalogBundle(archive); err != nil {
+			t.Fatalf("reduction %+v did not reproduce: %v", omit, err)
+		}
+	}
+}
+
+func useLegacyManifest(m *bundleManifest, files map[string][]byte) {
+	m.Version = 1
+	for i := range m.Sources {
+		source := &m.Sources[i]
+		delete(files, source.Capture)
+		source.Capture, source.CaptureSHA, source.HARSHA = "", "", ""
+		source.Origin = "live reference client / " + source.Variant + ".json"
 	}
 }

@@ -33,9 +33,9 @@ type replayEvidence struct {
 	pages             [2][]Exchange
 }
 
-func replayMatrix(t *testing.T, bundle []byte, live []livePair, binaries map[string]string, fullPages bool) (replayEvidence, bool) {
+func replayMatrix(t *testing.T, packaged *catalogBundle, live []livePair, binaries map[string]string, fullPages bool) (replayEvidence, bool) {
 	t.Helper()
-	dir, packaged := unpackPilot(t, bundle)
+	dir := stageCatalogBundle(t, packaged)
 	for _, p := range live {
 		for i, source := range []liveAttempt{p.Baseline, p.Candidate} {
 			capture := packaged.manifest.Sources[i]
@@ -49,10 +49,7 @@ func replayMatrix(t *testing.T, bundle []byte, live []livePair, binaries map[str
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence := replayEvidence{BundleSHA: digest(bundle), CaptureProvenance: "sanitized source verified"}
-	if packaged.manifest.Version == 1 {
-		evidence.CaptureProvenance = "historical raw capture unavailable"
-	}
+	evidence := replayEvidence{BundleSHA: packaged.sha, CaptureProvenance: packaged.provenanceStatus()}
 	verified := true
 	for i, capture := range packaged.manifest.Sources {
 		variant := capture.Variant
@@ -141,21 +138,25 @@ func TestReduceCatalog(t *testing.T) {
 		}
 	}
 	var attempts []replayEvidence
+	var provenanceIndex string
 	reduced, trials, err := ReduceCatalog(captures[0], captures[1], func(bundle []byte) (bool, error) {
 		original := len(attempts) == 0
+		packaged, err := readCatalogBundle(bundle)
+		if err != nil {
+			return false, err
+		}
 		if out != "" && original {
-			packaged, err := readCatalogBundle(bundle)
-			if err != nil {
+			if _, err := WriteBundle(out, bundle); err != nil {
 				return false, err
 			}
-			retainComparisonCaptures(t, out, captures, packaged.manifest)
-			if _, err := WriteBundle(out, bundle); err != nil {
+			provenanceIndex, err = retainComparisonCaptures(out, captures, packaged)
+			if err != nil {
 				return false, err
 			}
 		}
 		var evidence replayEvidence
 		var agrees bool
-		if !t.Run(fmt.Sprintf("trial-%d", len(attempts)), func(t *testing.T) { evidence, agrees = replayMatrix(t, bundle, live, binaries, original) }) {
+		if !t.Run(fmt.Sprintf("trial-%d", len(attempts)), func(t *testing.T) { evidence, agrees = replayMatrix(t, packaged, live, binaries, original) }) {
 			return false, fmt.Errorf("replay setup or execution failed")
 		}
 		attempts = append(attempts, evidence)
@@ -170,12 +171,13 @@ func TestReduceCatalog(t *testing.T) {
 			}
 		}
 		writeReport(t, out, "consumer-reduction.json", struct {
-			Live     []livePair       `json:"live"`
-			Contract string           `json:"contractSHA256"`
-			Reduced  string           `json:"reducedBundleSHA256"`
-			Trials   []ReductionTrial `json:"trials"`
-			Replays  []replayEvidence `json:"replays"`
-		}{live, digest(contractBytes), reducedSHA, trials, attempts})
+			Live            []livePair       `json:"live"`
+			Contract        string           `json:"contractSHA256"`
+			Reduced         string           `json:"reducedBundleSHA256"`
+			ProvenanceIndex string           `json:"captureProvenanceIndex,omitempty"`
+			Trials          []ReductionTrial `json:"trials"`
+			Replays         []replayEvidence `json:"replays"`
+		}{live, digest(contractBytes), reducedSHA, provenanceIndex, trials, attempts})
 	}
 	if err != nil {
 		t.Fatal(err)

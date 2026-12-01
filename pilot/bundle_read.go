@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 	"io"
 )
@@ -12,6 +13,7 @@ import (
 // catalogBundle holds the validated manifest and its archive members. Only v2
 // bundles contain the sanitized exchanges that were used to build the HARs.
 type catalogBundle struct {
+	sha      string
 	manifest bundleManifest
 	files    map[string][]byte
 	captures [2]Capture
@@ -38,7 +40,7 @@ func readCatalogBundle(archive []byte) (*catalogBundle, error) {
 		default:
 			return nil, fmt.Errorf("unexpected archive member %q", h.Name)
 		}
-		if h.Typeflag != tar.TypeReg || h.Size > 1<<20 || bundle.files[h.Name] != nil {
+		if h.Typeflag != tar.TypeReg || h.Size > maxBundleMemberSize || bundle.files[h.Name] != nil {
 			return nil, fmt.Errorf("invalid or duplicate archive member %q", h.Name)
 		}
 		b, err := io.ReadAll(tr)
@@ -50,17 +52,13 @@ func readCatalogBundle(archive []byte) (*catalogBundle, error) {
 	if !bytes.Equal(bundle.files["catalog.openapi.yaml"], contractBytes) || !bytes.Equal(bundle.files["replay-metadata.yaml"], dispatchBytes) {
 		return nil, fmt.Errorf("unexpected contract or dispatcher for this runner revision")
 	}
-	d := json.NewDecoder(bytes.NewReader(bundle.files["manifest.json"]))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&bundle.manifest); err != nil {
+	if err := jsonv2.Unmarshal(bundle.files["manifest.json"], &bundle.manifest, jsonv2.RejectUnknownMembers(true)); err != nil {
 		return nil, fmt.Errorf("invalid capture manifest: %w", err)
-	}
-	if err := d.Decode(new(any)); err != io.EOF {
-		return nil, fmt.Errorf("invalid trailing content in capture manifest")
 	}
 	if err := bundle.validateManifest(); err != nil {
 		return nil, err
 	}
+	bundle.sha = digest(archive)
 	return bundle, nil
 }
 
@@ -99,7 +97,7 @@ func (b *catalogBundle) validateManifest() error {
 			return fmt.Errorf("invalid %s sanitized capture assignment or digest", variant)
 		}
 		capture := &b.captures[i]
-		if err := json.Unmarshal(data, capture); err != nil || capture.Variant != variant || capture.Build != source.ProviderSHA || capture.Contract != m.Contract {
+		if err := jsonv2.Unmarshal(data, capture); err != nil || capture.Variant != variant || capture.Build != source.ProviderSHA || capture.Contract != m.Contract {
 			return fmt.Errorf("invalid %s sanitized capture identity", variant)
 		}
 		exchanges, err := sanitizeExchanges(capture.Exchanges)
@@ -112,5 +110,37 @@ func (b *catalogBundle) validateManifest() error {
 			return fmt.Errorf("invalid %s canonical source exchanges", variant)
 		}
 	}
+	if m.Version == 2 {
+		return b.verifyHARDerivation()
+	}
 	return nil
+}
+
+// A v2 bundle may be original or contain an allowed reduction. Both sides
+// must reproduce byte-for-byte with the same field selection.
+func (b *catalogBundle) verifyHARDerivation() error {
+	for _, omit := range []fieldSelection{{}, {scannedCount: true}, {nextCursor: true}, {scannedCount: true, nextCursor: true}} {
+		matches := true
+		for i, source := range b.manifest.Sources {
+			har, err := catalogHAR(b.captures[i].Exchanges, omit)
+			if err != nil {
+				return err
+			}
+			if !bytes.Equal(har, b.files[source.HAR]) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return nil
+		}
+	}
+	return fmt.Errorf("HARs do not derive from their sanitized captures with a common reduction")
+}
+
+func (b *catalogBundle) provenanceStatus() string {
+	if b.manifest.Version == 1 {
+		return "historical raw capture unavailable"
+	}
+	return "sanitized source verified"
 }
