@@ -273,6 +273,58 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 	if replay.FullControl.PaidMilliseconds != 985 || len(replay.Arms) != 4 || replay.Arms[0].Caps["50"].PaidMilliseconds != 680 {
 		t.Fatalf("holdout replay lost full-control cost or arm coverage: %+v", replay)
 	}
+	t.Run("scorecard", func(t *testing.T) {
+		scoreInput := map[string]any{"freeze": baseline, "freezeSHA256": baseDigest, "split": manifest,
+			"archives": []json.RawMessage{archives[4]}, "costs": []map[string]any{costs}}
+		var score struct {
+			Comparator string
+			Decision   struct {
+				Recommendation string
+			}
+			Caps map[string]struct {
+				All struct {
+					Arms map[string]struct {
+						YieldPer100RunnerMinutes float64
+						ConfirmedExpectations    int
+						PaidMilliseconds         int64
+						FirstFindings            map[string]int64
+						MissedChangeConsumers    []json.RawMessage
+					}
+				}
+			}
+		}
+		if err := runBenchmark(t, "scorecard", scoreInput, &score); err != nil {
+			t.Fatal(err)
+		}
+		argus := score.Caps["50"].All.Arms["argus"]
+		if score.Comparator != "declared-dependency" || score.Decision.Recommendation != "retain deterministic selection" ||
+			argus.ConfirmedExpectations != 1 || argus.PaidMilliseconds != 680 || len(argus.FirstFindings) != 1 ||
+			len(argus.MissedChangeConsumers) != 0 || argus.YieldPer100RunnerMinutes < 8823 || argus.YieldPer100RunnerMinutes > 8824 {
+			t.Fatalf("unexpected primary score: %+v, Argus: %+v", score, argus)
+		}
+		if misses := score.Caps["25"].All.Arms["argus"].MissedChangeConsumers; len(misses) != 1 {
+			t.Fatalf("sensitivity cutoff must show the missed change and consumer: %s", misses)
+		}
+		scoreInput["split"] = changedSplit
+		if err := runBenchmark(t, "scorecard", scoreInput, new(json.RawMessage)); err == nil || !strings.Contains(err.Error(), "pinned split") {
+			t.Fatalf("scorecard accepted a different split: %v", err)
+		}
+		scoreInput["split"], scoreInput["archives"] = manifest, []json.RawMessage{mutated}
+		if err := runBenchmark(t, "scorecard", scoreInput, new(json.RawMessage)); err == nil || !strings.Contains(err.Error(), "pinned holdout archive") {
+			t.Fatalf("scorecard accepted a different archive: %v", err)
+		}
+		delete(scoreInput, "archives")
+		var incomplete struct {
+			Episodes []struct{ EvidenceGaps []string }
+		}
+		if err := runBenchmark(t, "scorecard", scoreInput, &incomplete); err != nil {
+			t.Fatal(err)
+		}
+		if len(incomplete.Episodes) != 1 || !slices.Equal(incomplete.Episodes[0].EvidenceGaps, []string{"holdout archive missing"}) {
+			t.Fatalf("omitted holdout evidence was not reported: %+v", incomplete)
+		}
+	})
+
 	request["archive"] = mutated
 	if err := runBenchmark(t, "replay", request, &replay); err == nil || !strings.Contains(err.Error(), "pinned holdout archive") {
 		t.Fatalf("replay accepted mutated evidence against the old freeze: %v", err)

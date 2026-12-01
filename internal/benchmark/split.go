@@ -289,8 +289,8 @@ func holdoutCensus(frozen splitManifest, archives []archive) (census, error) {
 		}
 	}
 	result.HoldoutPairs = slices.Sorted(maps.Keys(pairs))
-	result.CompleteGroupGap = max(0, 50-result.CompleteHoldoutGroups)
-	result.ConfirmedGroupGap = max(0, 20-result.ConfirmedHoldoutGroups)
-	result.PairGap = max(0, 2-len(result.HoldoutPairs))
+	result.CompleteGroupGap = max(0, minimumCompleteHoldoutGroups-result.CompleteHoldoutGroups)
+	result.ConfirmedGroupGap = max(0, minimumConfirmedHoldoutGroups-result.ConfirmedHoldoutGroups)
+	result.PairGap = max(0, minimumIndependentPairs-len(result.HoldoutPairs))
 	return result, nil
 }

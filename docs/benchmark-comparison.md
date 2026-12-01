@@ -59,3 +59,71 @@ RV_ARGUS_ORDERED_SCHEDULE=/absolute/path/to/predictive-ordered-schedule \
 ```
 
 The fixture exercises all four arms on five complete synthetic PR groups. Its calibration median is 985 ms and its caps are 246, 492, and 738 ms. It rebuilds the split after changing a holdout finding and the paid attempt runtimes and checks that the arm schedules are identical. It verifies required prerequisites, stable orders, actual completion cutoff, required overrun, a 100 ms + 100 ms paired projection in every arm, learned order, model outage, and full-control fallback.
+
+## Regenerate the held-out scorecard
+
+Retain the freeze and its independently recorded digest, the matching split,
+the held-out paired-control archives and the paid setup and selector exports.
+Run the scorecard in the restricted owner-review location used for the archive.
+The report includes consumer identities and assertion labels.
+
+Supply the same `freeze` and `freezeSHA256` used for replay, and the original
+`split`. Submit the held-out archives in `archives` and their paid cost reports
+in `costs`. For `independentPairs`, record each owner-reviewed independent pair
+as `{"pair":"owner/provider → owner/consumer","source":"<immutable review reference>"}`.
+Use the lowercase pair names in the split. The review should justify the
+pairs' independence. Record it before scoring.
+
+```sh
+jq -n --arg hash "$freeze_sha" --slurpfile freeze freeze.json \
+  --slurpfile split split.json --slurpfile archive holdout.json \
+  --slurpfile costs paid-costs.json --slurpfile pairs independent-pairs.json \
+  '{freeze:$freeze[0],freezeSHA256:$hash,split:$split[0],archives:$archive,costs:$costs,independentPairs:$pairs[0]}' |
+  rv benchmark scorecard > scorecard.json
+```
+
+With multiple held-out episodes, give `--slurpfile` a stream of JSON documents
+for each evidence type. The command verifies the freeze, split, enrollment and
+archive pins and checks that every retained schedule covers the required checks
+and prerequisites. A missing archive or cost report leaves its PR group out of
+scoring and blocks advancement. The report lists each evidence gap and the
+excluded split groups. It retains outcome labels, per-attempt payments, paid
+setup and selector costs, and the replayed completion times alongside the
+artifact digests. Keep the original artifacts to review the inputs and frozen
+schedules.
+
+Each of the 25%, 50%, and 75% caps reports all scored episodes and a common
+optional-headroom view. An episode has optional headroom when it has an
+eligible check outside the required prerequisite closure and its frozen
+estimated selector, setup and mandatory work costs leave time under that cap.
+Both views also appear for each provider–consumer pair. An episode serving
+multiple pairs contributes its full paid cost to each of those pair views.
+Those costs overlap across pairs.
+
+The yield numerator counts a confirmed expectation once per provider PR
+revision, consumer, assertion revision and assertion. The denominator includes
+all paid scheduled work, including overruns and fallback. First-finding times
+are the earliest within-cap paired completions for each change. A change and
+consumer count as missed when the full controls confirm at least one affected
+expectation for that consumer and the policy detects none within the cap.
+Recall also shows partially covered pairs by tracking individual expectations.
+Review criticality in the pinned enrollment before collecting controls. Missing
+or conflicting criticality on a confirmed expectation blocks advancement.
+
+The absolute yield-gain intervals use 10,000 paired bootstrap draws with
+replacement from whole PR lineage groups. The draws use Go's PCG with fixed
+seed words 50 and 95 and visit the group IDs in lexicographic order. Each draw
+recalculates the ratio of confirmed findings to aggregate paid time for both
+arms. The 95% interval uses the 250th and 9,750th ordered differences. The
+interval is unavailable below two groups or when a draw has zero paid time for
+either arm.
+
+The decision uses the all-episode 50% result and the frozen calibration
+comparator. Advancement requires at least 50 complete held-out PR groups,
+20 with confirmed breaks, and complete held-out coverage for at least two
+owner-reviewed independent pairs. It also requires a measured comparator
+finding, at least 10% relative yield gain, a positive absolute gain interval
+lower bound, retained required coverage, within-cap detection of every
+confirmed critical break, and preservation of every affected change–consumer
+pair the comparator detected. The recommendation concerns an independent
+prospective shadow trial. Current CI selection remains authoritative.

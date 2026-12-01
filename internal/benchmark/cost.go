@@ -37,12 +37,13 @@ type completedCheck struct {
 }
 
 type replayResult struct {
-	Completed      []completedCheck `json:"completed"`
-	CostMS         int64            `json:"paidMilliseconds"`
-	SelectorMS     int64            `json:"selectorMilliseconds"`
-	RequiredCostMS int64            `json:"requiredMilliseconds"`
-	RequiredOver   bool             `json:"requiredOverrun"`
-	OverBudget     bool             `json:"overBudget"`
+	SchedulerFallback string           `json:"schedulerFallback,omitempty"`
+	Completed         []completedCheck `json:"completed"`
+	CostMS            int64            `json:"paidMilliseconds"`
+	SelectorMS        int64            `json:"selectorMilliseconds"`
+	RequiredCostMS    int64            `json:"requiredMilliseconds"`
+	RequiredOver      bool             `json:"requiredOverrun"`
+	OverBudget        bool             `json:"overBudget"`
 }
 
 func prepareCosts(p preparedEpisode, a archive, cost observedCosts) (paidControl, error) {
@@ -137,7 +138,10 @@ type comparatorStats struct {
 }
 
 type expectation struct {
-	Change, Consumer, AssertionRevision, Assertion string
+	Change            string `json:"change"`
+	Consumer          string `json:"consumer"`
+	AssertionRevision string `json:"assertionRevision"`
+	Assertion         string `json:"assertion"`
 }
 
 type comparison struct {
@@ -167,9 +171,7 @@ func compareCalibration(plans []episodePlan, prepared map[string]preparedEpisode
 				for _, row := range run.Completed {
 					if row.WithinCap && row.Finding == live.NewlyExposedFailure {
 						reg := policy.assertions[row.ID]
-						pr := policy.Enrollment.PR
-						change := pullRequest{policy.Enrollment.Snapshot.Provider, pr.Number}.key() + "/" + pr.Head
-						found[expectation{change, reg.consumer, reg.revision, reg.assertion}] = true
+						found[expectation{benchmarkChange(policy.Enrollment), reg.consumer, reg.revision, reg.assertion}] = true
 					}
 				}
 			}

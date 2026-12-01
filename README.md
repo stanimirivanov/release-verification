@@ -8,6 +8,7 @@ The [documentation map](docs/README.md) covers architecture, terminology and dec
 
 See [consumer registration](docs/registration.md) to publish a reviewed obligation and discover it for a provider PR. The [provider report](docs/registration.md#publish-the-provider-pr-summary-and-web-detail) shows confirmed consumer impact while other checks are still running.
 The [M4 benchmark archive](docs/benchmark-archive.md) qualifies the full paired-control population and records the chronological split.
+The [M4 benchmark comparison](docs/benchmark-comparison.md) freezes the calibration schedules and regenerates the held-out scorecard.
 
 ## Verify the pilot providers
 

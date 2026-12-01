@@ -35,34 +35,42 @@ func runFreeze(in io.Reader, out io.Writer) error {
 	return json.NewEncoder(out).Encode(result)
 }
 
-func calibrationInputs(split splitManifest, archives []archive) (map[string]splitEpisode, map[string]archive, error) {
+func indexSplit(split splitManifest) (map[string]splitEpisode, error) {
 	if split.Version != 1 {
-		return nil, nil, errors.New("expected a pinned benchmark split")
+		return nil, errors.New("expected a pinned benchmark split")
 	}
 	episodes := map[string]splitEpisode{}
 	var earlier []group
 	seenGroups := map[string]bool{}
 	for _, group := range split.Groups {
 		if group.ID == "" || seenGroups[group.ID] {
-			return nil, nil, fmt.Errorf("invalid or duplicate split group %q", group.ID)
+			return nil, fmt.Errorf("invalid or duplicate split group %q", group.ID)
 		}
 		seenGroups[group.ID] = true
 		for _, e := range group.Episodes {
 			if _, ok := episodes[e.ID]; ok || e.ID == "" || e.FeatureCutoff.IsZero() {
-				return nil, nil, fmt.Errorf("invalid or duplicate split episode %q", e.ID)
+				return nil, fmt.Errorf("invalid or duplicate split episode %q", e.ID)
 			}
 			switch group.Split {
 			case "training", "calibration", "holdout":
 				if e.Cohort != "natural" || e.CompletedAt == nil || !slices.Equal(e.History, precedingControls(earlier, e.FeatureCutoff)) {
-					return nil, nil, fmt.Errorf("invalid split history for %q", e.ID)
+					return nil, fmt.Errorf("invalid split history for %q", e.ID)
 				}
 			case "pilot", "seeded", "mixed cohorts", "excluded":
 			default:
-				return nil, nil, fmt.Errorf("unknown split %q", group.Split)
+				return nil, fmt.Errorf("unknown split %q", group.Split)
 			}
 			episodes[e.ID] = splitEpisode{e, group.ID, group.Split}
 		}
 		earlier = append(earlier, group)
+	}
+	return episodes, nil
+}
+
+func calibrationInputs(split splitManifest, archives []archive) (map[string]splitEpisode, map[string]archive, error) {
+	episodes, err := indexSplit(split)
+	if err != nil {
+		return nil, nil, err
 	}
 	byID := make(map[string]archive, len(archives))
 	for _, a := range archives {
@@ -117,6 +125,12 @@ type decisionRule struct {
 	ResamplingUnit      string   `json:"resamplingUnit"`
 	AdvanceRequires     []string `json:"advanceRequires"`
 	Otherwise           string   `json:"otherwise"`
+}
+
+func benchmarkDecisionRule() decisionRule {
+	return decisionRule{MinimumRelativeGain: .10, ConfidenceLevel: .95, ResamplingUnit: "PR lineage group",
+		AdvanceRequires: []string{"paired absolute yield gain interval above zero", "all policy-required checks scheduled", "all confirmed critical breaks within budget", "every comparator-detected affected change–consumer pair still detected", "sufficient held-out evidence and comparator findings"},
+		Otherwise:       "retain deterministic selection"}
 }
 
 type cohortPlan struct {
@@ -209,9 +223,7 @@ func buildFreeze(input freezeInput) (frozenComparison, error) {
 			"argus/v1: owner-calibrated probability per shared estimated millisecond; ties by stable candidate identity",
 			"calibration/v1: largest confirmed within-cap yield per paid runner minute at 50%; ties follow declared-dependency, shape-sampling, recent-failure",
 		},
-		Decision: decisionRule{MinimumRelativeGain: .10, ConfidenceLevel: .95, ResamplingUnit: "PR lineage group",
-			AdvanceRequires: []string{"paired absolute yield gain interval above zero", "all policy-required checks scheduled", "all confirmed critical breaks within budget", "every comparator-detected affected change–consumer pair still detected", "sufficient held-out evidence and comparator findings"},
-			Otherwise:       "retain deterministic selection"},
+		Decision: benchmarkDecisionRule(),
 	}
 	result.SplitSHA256, err = jsonDigest(input.Split)
 	if err != nil {
