@@ -84,6 +84,8 @@ type costImport struct {
 	Gaps    []string      `json:"gaps"`
 }
 
+const overheadObservationIndex = -1
+
 func importCosts(a archive, export paidExport) (costImport, error) {
 	result := costImport{
 		Costs: observedCosts{Episode: export.Episode, Source: export.Source, WorkerClass: export.WorkerClass,
@@ -93,14 +95,14 @@ func importCosts(a archive, export paidExport) (costImport, error) {
 	}
 	source := sourceEvidence{enrollment: a.enrollment}
 	expected := []component{}
-	owners := map[component]int{}
+	observationIndexByComponent := map[component]int{}
 	for _, row := range a.Checks {
 		if len(row.RunnerCosts) != 0 {
 			return costImport{}, errors.New("paid cost import requires an archive without runner costs; use the original M2 archive")
 		}
 		setup := component{Kind: "setup", Environment: row.Environment}
-		if _, exists := owners[setup]; !exists {
-			owners[setup] = -1
+		if _, exists := observationIndexByComponent[setup]; !exists {
+			observationIndexByComponent[setup] = overheadObservationIndex
 			expected = append(expected, setup)
 		}
 		if row.Report == nil {
@@ -113,24 +115,24 @@ func importCosts(a archive, export paidExport) (costImport, error) {
 				continue
 			}
 			target := component{Kind: "attempt", Producer: attempt.Producer, AttemptID: attempt.ID}
-			if previous, exists := owners[target]; exists {
+			if previous, exists := observationIndexByComponent[target]; exists {
 				if previous != index {
 					return costImport{}, fmt.Errorf("ambiguous %s occurs in multiple M2 reports", target)
 				}
 				continue
 			}
-			owners[target] = index
+			observationIndexByComponent[target] = index
 			expected = append(expected, target)
 		}
 	}
 	for _, selector := range append(slices.Clone(armNames), controlArm) {
 		target := component{Kind: "selector", Selector: selector}
-		owners[target] = -1
+		observationIndexByComponent[target] = overheadObservationIndex
 		expected = append(expected, target)
 	}
 
 	slices.SortFunc(result.Export.Records, func(a, b paidRecord) int { return cmp.Compare(a.RecordID, b.RecordID) })
-	records, err := matchPaidRecords(result.Export.Records, owners)
+	records, err := matchPaidRecords(result.Export.Records, observationIndexByComponent)
 	if err != nil {
 		return costImport{}, err
 	}
@@ -145,7 +147,7 @@ func importCosts(a archive, export paidExport) (costImport, error) {
 		switch target.Kind {
 		case "attempt":
 			if record.PaidMilliseconds != nil {
-				obs := &source.Observations[owners[target]]
+				obs := &source.Observations[observationIndexByComponent[target]]
 				obs.RunnerCosts = append(obs.RunnerCosts, runnerCost{Producer: target.Producer, AttemptID: target.AttemptID,
 					PaidMilliseconds: record.PaidMilliseconds, Source: export.Source})
 			}
@@ -165,7 +167,7 @@ func importCosts(a archive, export paidExport) (costImport, error) {
 	return result, nil
 }
 
-func matchPaidRecords(records []paidRecord, owners map[component]int) (map[component]paidRecord, error) {
+func matchPaidRecords(records []paidRecord, observationIndexByComponent map[component]int) (map[component]paidRecord, error) {
 	matched := make(map[component]paidRecord, len(records))
 	originals := make(map[string]paidRecord, len(records))
 	for index, record := range records {
@@ -175,7 +177,7 @@ func matchPaidRecords(records []paidRecord, owners map[component]int) (map[compo
 		if index > 0 && records[index-1].RecordID == record.RecordID {
 			return nil, fmt.Errorf("duplicate paid record ID %q", record.RecordID)
 		}
-		if _, ok := owners[record.component]; !ok {
+		if _, ok := observationIndexByComponent[record.component]; !ok {
 			return nil, fmt.Errorf("unmatched paid record %q for %s", record.RecordID, record.component)
 		}
 		if prior, ok := matched[record.component]; ok {
@@ -191,7 +193,7 @@ func matchPaidRecords(records []paidRecord, owners map[component]int) (map[compo
 		if strings.TrimSpace(original) != original {
 			return nil, fmt.Errorf("invalid original paid record ID %q", original)
 		}
-		if prior, ok := originals[original]; ok && !(prior.isMeasuredZero() && record.isMeasuredZero()) {
+		if prior, ok := originals[original]; ok && (prior.hasPositiveCharge() || record.hasPositiveCharge()) {
 			return nil, fmt.Errorf("ambiguous original paid record %q is shared by %q and %q", original, prior.RecordID, record.RecordID)
 		}
 		originals[original] = record
@@ -200,6 +202,6 @@ func matchPaidRecords(records []paidRecord, owners map[component]int) (map[compo
 	return matched, nil
 }
 
-func (r paidRecord) isMeasuredZero() bool {
-	return r.PaidMilliseconds != nil && *r.PaidMilliseconds == 0
+func (r paidRecord) hasPositiveCharge() bool {
+	return r.PaidMilliseconds != nil && *r.PaidMilliseconds > 0
 }

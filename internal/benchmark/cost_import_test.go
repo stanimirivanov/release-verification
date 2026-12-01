@@ -87,7 +87,7 @@ func TestBenchmarkImportsPaidAttemptAndOverheadEvidence(t *testing.T) {
 	}
 }
 
-func TestBenchmarkImportsSharedOwnerReceiptOnlyForMeasuredZero(t *testing.T) {
+func TestBenchmarkImportsSharedOwnerReceiptForMeasuredZero(t *testing.T) {
 	_, input, records := costImportFixture(t)
 	for _, record := range records {
 		record["sourceRecordID"] = "owner-run/job-45"
@@ -107,12 +107,25 @@ func TestBenchmarkImportsSharedOwnerReceiptOnlyForMeasuredZero(t *testing.T) {
 		!strings.Contains(err.Error(), `ambiguous original paid record "owner-run/job-45"`) {
 		t.Fatalf("import should reject positive allocation from a shared owner receipt, got %v", err)
 	}
+	for _, record := range records[2:] {
+		delete(record, "sourceRecordID")
+	}
+	for _, amounts := range [][2]any{{125, nil}, {nil, 125}} {
+		records[0]["paidMilliseconds"], records[1]["paidMilliseconds"] = amounts[0], amounts[1]
+		if err := runBenchmark(t, "import-costs", input, new(importedCosts)); err == nil ||
+			!strings.Contains(err.Error(), `ambiguous original paid record "owner-run/job-45"`) {
+			t.Fatalf("shared positive and unknown amounts %v should be rejected, got %v", amounts, err)
+		}
+	}
 }
 
-func TestBenchmarkCostImportKeepsMissingAndUnknownChargesIncomplete(t *testing.T) {
-	_, input, records := costImportFixture(t)
+func TestBenchmarkCostImportKeepsSharedAggregateAndMissingChargesIncomplete(t *testing.T) {
+	archive, input, records := costImportFixture(t)
 	export := input["export"].(map[string]any)
 	export["records"] = records[1:]
+	for _, record := range []map[string]any{records[2], records[4], records[6]} {
+		record["sourceRecordID"] = "owner-run/aggregate-without-allocation"
+	}
 	records[2]["paidMilliseconds"] = nil
 	delete(records[4], "paidMilliseconds")
 
@@ -141,13 +154,29 @@ func TestBenchmarkCostImportKeepsMissingAndUnknownChargesIncomplete(t *testing.T
 	if !slices.Equal(imported.Gaps, want) || imported.Costs.SetupMilliseconds["fixture-env"] != nil {
 		t.Fatalf("missing and unknown costs were not retained as gaps: %+v", imported)
 	}
-	var reconciled importedArchive
+	if zero := imported.Costs.SelectorMilliseconds["argus"]; zero == nil || *zero != 0 {
+		t.Fatalf("explicit zero cost was lost on a shared receipt: %+v", imported.Costs.SelectorMilliseconds)
+	}
+	var original, reconciled importedArchive
+	if err := json.Unmarshal(archive, &original); err != nil {
+		t.Fatal(err)
+	}
 	if err := json.Unmarshal(imported.Archive, &reconciled); err != nil {
 		t.Fatal(err)
 	}
 	if reconciled.CostsComplete || !reconciled.ControlComplete || reconciled.Checks[0].Finding != live.NewlyExposedFailure ||
-		len(reconciled.Checks[0].RunnerCosts) != 2 {
-		t.Fatalf("telemetry gap changed control findings or admitted unpaid costs: %+v", reconciled)
+		!reflect.DeepEqual(original.Checks[0].Report, reconciled.Checks[0].Report) {
+		t.Fatalf("telemetry gap changed retained M2 evidence: %+v", reconciled)
+	}
+	charges := map[string]int64{}
+	for _, cost := range reconciled.Checks[0].RunnerCosts {
+		if cost.PaidMilliseconds == nil {
+			t.Fatalf("recorded unknown attempt charge: %+v", cost)
+		}
+		charges[cost.AttemptID] = *cost.PaidMilliseconds
+	}
+	if !maps.Equal(charges, map[string]int64{"after": 202, "interrupted": 404}) {
+		t.Fatalf("joined attempt charges = %v, want the two independently attributed charges", charges)
 	}
 }
 
