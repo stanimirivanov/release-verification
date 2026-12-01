@@ -1,0 +1,65 @@
+name: Consumer staging replay
+
+on:
+  workflow_dispatch:
+    inputs:
+      producer_run:
+        description: Workflow run that contains the approved-staging-replay artifact
+        required: true
+        type: string
+      bundle_sha256:
+        description: Exact SHA-256 approved by the Argus assertion owner
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  CGO_ENABLED: "0"
+  GOTOOLCHAIN: local
+
+jobs:
+  replay:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: staging-replay
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+      - name: Fetch approved staging replay artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCER_RUN: ${{ inputs.producer_run }}
+        run: |
+          set -euo pipefail
+          [[ $PRODUCER_RUN =~ ^[1-9][0-9]*$ ]]
+          gh run download "$PRODUCER_RUN" --repo "$GITHUB_REPOSITORY" \
+            --name approved-staging-replay --dir "$RUNNER_TEMP/staging-replay"
+      - name: Verify approvals and replay with providers offline
+        env:
+          EXPECTED_SHA: ${{ inputs.bundle_sha256 }}
+          TRUSTED_SIGNERS: ${{ vars.RV_STAGING_ALLOWED_SIGNERS }}
+        run: |
+          set -euo pipefail
+          [[ -n $TRUSTED_SIGNERS ]]
+          umask 077
+          printf '%s\n' "$TRUSTED_SIGNERS" > "$RUNNER_TEMP/staging-allowed-signers"
+          runner="$RUNNER_TEMP/staging-replay/argus-catalog"
+          [[ -f $runner && ! -L $runner ]]
+          chmod 0700 "$runner"
+          go build -trimpath -o "$RUNNER_TEMP/rv" ./cmd/rv
+          scripts/consumer-staging.sh "$RUNNER_TEMP/staging-replay" "$EXPECTED_SHA" \
+            "$RUNNER_TEMP/staging-allowed-signers" "$RUNNER_TEMP/staging-replay-result.json" \
+            "$RUNNER_TEMP/rv"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: consumer-staging-result
+          path: ${{ runner.temp }}/staging-replay-result.json
+          if-no-files-found: ignore
