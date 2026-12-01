@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Capture one approved Perfeng staging traversal with mitmdump."""
+"""Capture approved Perfeng staging traversals with mitmdump."""
 
 import argparse
 import asyncio
@@ -20,6 +20,7 @@ import signal
 import subprocess
 import tempfile
 from time import monotonic, sleep
+from urllib.parse import quote
 import uuid
 
 
@@ -32,6 +33,7 @@ PRINCIPAL = {"issuer": "https://auth.example/tenant", "id": "argus-service"}
 # from the wire would treat sensitive additions as approved catalog values.
 SEED_SHA256 = "f07a6d6f1b8a3ba02692acd615f636d0300fcf9fe7f434f4bb12f185bebd1e30"
 BODY_LIMIT = 2 << 20
+PAGE_SIZE = 100
 SNAPSHOT_ID = re.compile(r"[0-9a-f]{32}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z", re.ASCII)
@@ -73,8 +75,8 @@ def instant(value):
     return datetime.fromisoformat(value[:19] + "+00:00"), fractional.ljust(9, "0")
 
 
-def sanitize_page(page, approved_items):
-    """Keep the observed single-page claim, synthetic values and freshness window."""
+def sanitize_page(page, approved_items, *, declared_pages=1, index=0, cursor=None, next_cursor=None):
+    """Keep the original page claim, approved resources and freshness window."""
     snapshot = page["snapshot"]
     reference = snapshot["reference"]
     if not SNAPSHOT_ID.fullmatch(reference["id"]) or not SHA256.fullmatch(reference["sha256"]):
@@ -82,9 +84,11 @@ def sanitize_page(page, approved_items):
     generated_at, valid_until = snapshot["generatedAt"], snapshot["validUntil"]
     instant(generated_at)
     instant(valid_until)
-    if type(snapshot["totalItems"]) is not int or not 1 <= snapshot["totalItems"] <= 100:
+    count = snapshot["totalItems"]
+    if declared_pages == 1 and (type(count) is not int or not 1 <= count <= PAGE_SIZE):
         raise CaptureError("invalid single-page catalog count")
-    result = approved_fields(page, {
+    offset = index * PAGE_SIZE
+    expected = {
         "schemaVersion": 1,
         "kind": "PerformanceCatalogPage",
         "snapshot": {
@@ -94,24 +98,36 @@ def sanitize_page(page, approved_items):
             "generatedAt": generated_at,
             "validUntil": valid_until,
             "complete": True,
-            "totalItems": snapshot["totalItems"],
-            "totalPages": 1,
+            "totalItems": count if declared_pages == 1 else len(approved_items),
+            "totalPages": declared_pages,
         },
-        "page": {"index": 0, "cursor": None, "nextCursor": None},
-        "items": approved_items,
-    })
+        "page": {"index": index, "cursor": cursor, "nextCursor": next_cursor},
+        "items": approved_items[offset:offset + PAGE_SIZE],
+    }
+    result = approved_fields(page, expected)
+    if declared_pages > 1 and (result != expected or page["items"] != expected["items"]):
+        # A truncated catalog is rejected before Argus checks its digest. The
+        # observed resource prefix must therefore match the synthetic seed.
+        raise CaptureError("unexpected multi-page catalog evidence")
     result["snapshot"]["reference"]["id"] = "staging-catalog"
+    if cursor is not None:
+        result["page"]["cursor"] = f"page-{index}"
+    if next_cursor is not None:
+        result["page"]["nextCursor"] = f"page-{index + 1}"
     return result
 
 
-def har_for(page, started_at):
+def har_entry(page, started_at):
     body = encoded(page).decode()
-    entry = {
+    cursor = page["page"]["cursor"]
+    return {
         "startedDateTime": started_at, "time": 0,
         "timings": {"send": 0, "wait": 0, "receive": 0}, "cache": {},
         "request": {
-            "method": "GET", "url": HAR_URL, "httpVersion": "HTTP/1.1", "headers": [],
-            "cookies": [], "queryString": [], "headersSize": -1, "bodySize": 0,
+            "method": "GET", "url": HAR_URL if cursor is None else f"{HAR_URL}?cursor={cursor}",
+            "httpVersion": "HTTP/1.1", "headers": [], "cookies": [],
+            "queryString": [] if cursor is None else [{"name": "cursor", "value": cursor}],
+            "headersSize": -1, "bodySize": 0,
         },
         "response": {
             "status": 200, "statusText": "OK", "httpVersion": "HTTP/1.1",
@@ -120,20 +136,33 @@ def har_for(page, started_at):
             "content": {"size": len(body), "mimeType": MEDIA_TYPE, "text": body},
         },
     }
-    return {"log": {"version": "1.2", "creator": {"name": "Release Verification", "version": "1"}, "entries": [entry]}}
+
+
+def expected_observation(declared_pages, observed_pages):
+    if observed_pages < declared_pages:
+        return {"outcome": "failed", "output": {"catalog": "rejected incomplete snapshot", "pages": observed_pages}}
+    return {"outcome": "passed", "output": {
+        "catalog": "accepted complete snapshot", "pages": observed_pages,
+        "profile": "checkout-smoke", "approvedBaseline": "approved-baseline",
+    }}
 
 
 class CatalogRecorder:
     def __init__(self, token, boundary):
         self.token = "Bearer " + token
         self.boundary = boundary
+        self.declared_pages = boundary.get("declaredPages", 1)
+        self.observed_pages = boundary.get("observedPages", 1)
         self.selected = None
-        self.exchange = None
-        self.repeated = False
+        self.exchanges = []
+        self.next_cursor = None
+        self.snapshot_id = None
+        self.invalid = False
         self.task = None
 
     def accepts(self, method, path, body, auth):
-        return (method == "GET" and path == ROUTE and body == b"" and len(auth) == 1
+        route = ROUTE if self.next_cursor is None else f"{ROUTE}?cursor={quote(self.next_cursor, safe='')}"
+        return (method == "GET" and path == route and body == b"" and len(auth) == 1
                 and hmac.compare_digest(auth[0].encode(errors="surrogateescape"), self.token.encode()))
 
     def request(self, flow):
@@ -142,19 +171,36 @@ class CatalogRecorder:
         if not self.accepts(request.method, request.path, request.raw_content, auth):
             flow.response = http.Response.make(403, b"")
             return
-        if self.selected is not None:
-            self.repeated = True
+        if self.invalid or self.selected is not None or len(self.exchanges) >= self.observed_pages:
+            self.invalid = True
             flow.response = http.Response.make(409, b"")
             return
         self.selected = flow
 
     def response(self, flow):
         response = flow.response
-        if (self.selected is flow and response.status_code == 200
-                and response.headers.get_all("content-type") == [MEDIA_TYPE]
-                and not response.headers.get_all("content-encoding")
-                and response.raw_content and len(response.raw_content) <= BODY_LIMIT):
-            self.exchange = (response.raw_content, flow.request.timestamp_start)
+        if self.selected is not flow:
+            return
+        self.selected = None
+        if (response.status_code != 200 or response.headers.get_all("content-type") != [MEDIA_TYPE]
+                or response.headers.get_all("content-encoding")
+                or not response.raw_content or len(response.raw_content) > BODY_LIMIT):
+            self.invalid = True
+            return
+        try:
+            index = len(self.exchanges)
+            page = json.loads(response.raw_content)
+            snapshot_id = page["snapshot"]["reference"]["id"]
+            if not SNAPSHOT_ID.fullmatch(snapshot_id) or (index and snapshot_id != self.snapshot_id):
+                raise CaptureError("unexpected catalog snapshot")
+            self.snapshot_id = snapshot_id
+            next_cursor = f"{snapshot_id}:{index + 1}" if index + 1 < self.observed_pages else None
+            if page["page"]["cursor"] != self.next_cursor or page["page"]["nextCursor"] != next_cursor:
+                raise CaptureError("unexpected catalog cursor")
+            self.exchanges.append((page, self.next_cursor, next_cursor, flow.request.timestamp_start))
+            self.next_cursor = next_cursor
+        except (CaptureError, TypeError, ValueError, KeyError, RecursionError):
+            self.invalid = True
 
     def running(self):
         self.task = asyncio.create_task(self.run_traversal())
@@ -163,6 +209,8 @@ class CatalogRecorder:
         args = [self.boundary["reader"], flag]
         if value is not None:
             args.append(value)
+        if self.declared_pages > 1:
+            args.extend(["--staging-pages", str(self.declared_pages)])
         env = child_env(Path(self.boundary["scratch"]))
         if value is not None:
             env["ARGUS_CATALOG_STAGING_TOKEN"] = self.token.removeprefix("Bearer ")
@@ -178,10 +226,7 @@ class CatalogRecorder:
             raise CaptureError("Argus did not finish") from None
         if child.returncode != 0:
             raise CaptureError("Argus rejected the catalog")
-        data = json.loads(output)
-        if data["observation"]["outcome"] != "passed":
-            raise CaptureError("Argus rejected the catalog")
-        return data
+        return json.loads(output)
 
     async def run_traversal(self):
         status = Path(self.boundary["scratch"]) / "result.json"
@@ -191,32 +236,54 @@ class CatalogRecorder:
             if host != "127.0.0.1":
                 raise CaptureError("invalid recorder listener")
             live = await self.call_reader("--staging-endpoint", f"http://{host}:{port}{ROUTE}")
-            if self.repeated or self.exchange is None:
-                raise CaptureError("expected one catalog exchange")
-            raw, started = self.exchange
-            page = sanitize_page(json.loads(raw), self.boundary["approvedItems"])
-            snapshot = page["snapshot"]
+            observation = expected_observation(self.declared_pages, self.observed_pages)
+            if self.invalid or len(self.exchanges) != self.observed_pages or live["observation"] != observation:
+                raise CaptureError("unexpected live catalog result")
+            failure = "sanitization changed the Argus assertion"
+            pages = [
+                sanitize_page(page, self.boundary["approvedItems"], declared_pages=self.declared_pages,
+                              index=index, cursor=cursor, next_cursor=next_cursor)
+                for index, (page, cursor, next_cursor, _) in enumerate(self.exchanges)
+            ]
+            snapshot = pages[0]["snapshot"]
+            if any(page["snapshot"] != snapshot for page in pages[1:]):
+                raise CaptureError("catalog pages disagree on snapshot metadata")
+            failure = "live traversal is unverified"
             times = live["validationTimes"]
-            if len(times) != 2 or not (instant(snapshot["generatedAt"]) <= instant(times[0])
-                                      <= instant(times[1]) < instant(snapshot["validUntil"])):
+            expected_times = 2 if observation["outcome"] == "passed" else 1
+            if len(times) != expected_times or not (instant(snapshot["generatedAt"]) <= instant(times[0])
+                                                     <= instant(times[-1]) < instant(snapshot["validUntil"])):
                 raise CaptureError("invalid catalog clock evidence")
             failure = "sanitization changed the Argus assertion"
-            verified = await self.call_reader("--staging-verify", payload=encoded({
-                "response": page, "validationTimes": times,
-            }))
+            payload = {"validationTimes": times}
+            if self.declared_pages == 1:
+                payload["response"] = pages[0]
+            else:
+                payload["exchanges"] = [{"cursor": page["page"]["cursor"] or "", "response": page} for page in pages]
+            verified = await self.call_reader("--staging-verify", payload=encoded(payload))
             if verified != live:
                 raise CaptureError("sanitized observation differs")
-            har = har_for(page, datetime.fromtimestamp(started, timezone.utc).isoformat())
-            status.write_bytes(encoded({"har": har, "validationTimes": times, "snapshot": {
-                "generatedAt": snapshot["generatedAt"], "validUntil": snapshot["validUntil"],
-            }}))
-        except (CaptureError, OSError, TypeError, ValueError, KeyError, IndexError, AttributeError):
+            entries = [
+                har_entry(page, datetime.fromtimestamp(exchange[3], timezone.utc).isoformat())
+                for page, exchange in zip(pages, self.exchanges)
+            ]
+            status.write_bytes(encoded({
+                "har": {"log": {"version": "1.2", "creator": {"name": "Release Verification", "version": "1"},
+                                "entries": entries}},
+                "observation": observation, "catalogDigest": snapshot["reference"]["sha256"],
+                "validationTimes": times, "snapshot": {
+                    "generatedAt": snapshot["generatedAt"], "validUntil": snapshot["validUntil"],
+                },
+            }))
+        except (CaptureError, OSError, TypeError, ValueError, KeyError, IndexError, AttributeError, RecursionError):
             # Reader and provider messages can include raw evidence. Persist only
             # the fixed stage outcome and discard the exchange with this process.
             status.write_bytes(encoded({"failure": failure}))
         finally:
             self.selected = None
-            self.exchange = None
+            self.exchanges.clear()
+            self.snapshot_id = None
+            self.next_cursor = None
             ctx.master.shutdown()
 
 
@@ -276,9 +343,11 @@ def provider_endpoint(pipe):
     return match[1].decode()
 
 
-def record(mitmdump, provider, reader, scratch, approved_items, seed, token, marker):
+def record(mitmdump, provider, reader, scratch, approved_items, seed, token, marker, *, pages=(1, 1)):
     env = child_env(scratch)
-    provider_env = dict(env, PERFENG_CATALOG_PILOT="staging-single", PERFENG_CATALOG_STAGING_TOKEN=token,
+    declared, observed = pages
+    mode = "staging-single" if declared == 1 else "staging-multi"
+    provider_env = dict(env, PERFENG_CATALOG_PILOT=mode, PERFENG_CATALOG_STAGING_TOKEN=token,
                         PERFENG_CATALOG_STAGING_MARKER=marker)
     with provider_seed(seed) as source, bounded_process(
         [provider, "-test.run=^TestServeCatalogPilot$"], env=provider_env, cwd=scratch,
@@ -291,7 +360,8 @@ def record(mitmdump, provider, reader, scratch, approved_items, seed, token, mar
                 "--set", "rawtcp=false", "--set", "websocket=false", "--set", "upstream_cert=false",
                 "--set", "http2=false", "--set", "http3=false", "--set", "onboarding=false",
                 "--scripts", str(Path(__file__).resolve())]
-        boundary = {"scratch": str(scratch), "reader": str(reader), "approvedItems": approved_items}
+        boundary = {"scratch": str(scratch), "reader": str(reader), "approvedItems": approved_items,
+                    "declaredPages": declared, "observedPages": observed}
         proxy_env = dict(env, RV_CATALOG_CAPTURE_CONTROL=json.dumps(boundary), RV_CATALOG_CAPTURE_TOKEN=token)
         with bounded_process(args, env=proxy_env, cwd=scratch, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL) as proxy:
@@ -318,15 +388,46 @@ def snapshot_executable(source, target):
     return file_sha256(target)
 
 
-def capture(mitmdump, provider, reader, seed_path, out, *, qualification_seed=None, marker=None):
-    """Publish the sanitized HAR and traversal together after the paired assertion."""
+def load_seed(seed_path):
     with seed_path.open("rb") as stream:
         seed = stream.read(BODY_LIMIT + 1)
     if len(seed) > BODY_LIMIT or hashlib.sha256(seed).hexdigest() != SEED_SHA256:
         raise CaptureError("seed does not match the reviewed synthetic catalog")
+    return seed, [item for page in json.loads(seed) for item in page["items"]]
+
+
+def publish_capture(export, result, provider_sha, reader_sha, *, paired=False, multi=False):
+    har = encoded(result["har"])
+    metadata = {
+        "schemaVersion": 1,
+        "scenario": "perfeng-multi-page" if multi else "perfeng-single-page",
+        "traversalID": str(uuid.uuid4()),
+        "providerBuildSHA256": provider_sha,
+        "readerRevision": reader_sha,
+        "assertionRevision": reader_sha,
+        "harSHA256": hashlib.sha256(har).hexdigest(),
+        "snapshot": result["snapshot"],
+        "validationTimes": result["validationTimes"],
+        "outcome": result["observation"]["outcome"],
+    }
+    if paired:
+        metadata["observation"] = result["observation"]
+    export.mkdir(mode=0o700)
+    (export / "catalog.har").write_bytes(har)
+    (export / "traversal.json").write_bytes(encoded(metadata))
+
+
+def place_export(export, out):
     if out.exists():
         raise CaptureError("output directory already exists")
-    approved_items = [item for page in json.loads(seed) for item in page["items"]]
+    export.rename(out)
+
+
+def capture(mitmdump, provider, reader, seed_path, out, *, qualification_seed=None, marker=None):
+    """Publish the sanitized HAR and traversal after verifying the single-page assertion."""
+    seed, approved_items = load_seed(seed_path)
+    if out.exists():
+        raise CaptureError("output directory already exists")
     token = "rv-catalog-" + secrets.token_hex(24)
     marker = marker or "rv-catalog-marker-" + secrets.token_hex(16)
     with tempfile.TemporaryDirectory(prefix=".staging-capture-", dir=out.parent) as temp:
@@ -338,26 +439,56 @@ def capture(mitmdump, provider, reader, seed_path, out, *, qualification_seed=No
         reader_sha = snapshot_executable(reader, reader_copy)
         result = record(mitmdump, provider_copy, reader_copy, scratch, approved_items,
                         qualification_seed or seed, token, marker)
-        har = encoded(result["har"])
-        metadata = {
-            "schemaVersion": 1,
-            "scenario": "perfeng-single-page",
-            "traversalID": str(uuid.uuid4()),
-            "providerBuildSHA256": provider_sha,
-            "readerRevision": reader_sha,
-            "assertionRevision": reader_sha,
-            "harSHA256": hashlib.sha256(har).hexdigest(),
-            "snapshot": result["snapshot"],
-            "validationTimes": result["validationTimes"],
-            "outcome": "passed",
-        }
+        export = scratch / "export"
+        publish_capture(export, result, provider_sha, reader_sha)
+        place_export(export, out)
+
+
+def capture_comparison(mitmdump, baseline, candidate, reader, seed_path, out):
+    seed, control_items = load_seed(seed_path)
+    if out.exists():
+        raise CaptureError("output directory already exists")
+    # Perfeng's staging-multi mode prepends two pages of synthetic resources
+    # to the same pinned seed used for the controls.
+    multi_items = [
+        {"kind": "environment", "state": "ACTIVE", "displayName": "filler environment",
+         "reference": {"issuer": ISSUER, "id": f"pilot-env-{index}", "revision": "1", "sha256": "a" * 64}}
+        for index in range(2 * PAGE_SIZE)
+    ] + control_items
+    with tempfile.TemporaryDirectory(prefix=".staging-capture-", dir=out.parent) as temp:
+        scratch = Path(temp)
+        binaries = scratch / "binaries"
+        binaries.mkdir(mode=0o700)
+        baseline_copy, candidate_copy, reader_copy = (binaries / name for name in ("baseline", "candidate", "reader"))
+        baseline_sha = snapshot_executable(baseline, baseline_copy)
+        candidate_sha = snapshot_executable(candidate, candidate_copy)
+        reader_sha = snapshot_executable(reader, reader_copy)
+        if baseline_sha == candidate_sha:
+            raise CaptureError("comparison requires distinct Perfeng builds")
         export = scratch / "export"
         export.mkdir(mode=0o700)
-        (export / "catalog.har").write_bytes(har)
-        (export / "traversal.json").write_bytes(encoded(metadata))
-        if out.exists():
-            raise CaptureError("output directory already exists")
-        export.rename(out)
+        catalog_digests = {}
+        for name, provider, provider_sha, declared, observed in (
+            ("baseline", baseline_copy, baseline_sha, 3, 3),
+            ("candidate", candidate_copy, candidate_sha, 3, 2),
+            ("baseline-control", baseline_copy, baseline_sha, 1, 1),
+            ("candidate-control", candidate_copy, candidate_sha, 1, 1),
+        ):
+            traversal = scratch / name
+            traversal.mkdir(mode=0o700)
+            items = multi_items if declared == 3 else control_items
+            token = "rv-catalog-" + secrets.token_hex(24)
+            marker = "rv-catalog-marker-" + secrets.token_hex(16)
+            try:
+                result = record(mitmdump, provider, reader_copy, traversal, items, seed, token, marker,
+                                pages=(declared, observed))
+            except CaptureError as error:
+                raise CaptureError(f"{name}: {error}") from None
+            digest = result["catalogDigest"]
+            if catalog_digests.setdefault(declared, digest) != digest:
+                raise CaptureError(f"{name}: paired catalog digests differ")
+            publish_capture(export / name, result, provider_sha, reader_sha, paired=True, multi=declared == 3)
+        place_export(export, out)
 
 
 def interrupted(_signal, _frame):
@@ -366,26 +497,36 @@ def interrupted(_signal, _frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--provider", type=Path, required=True, help="Perfeng staging test binary")
+    provider = parser.add_mutually_exclusive_group(required=True)
+    provider.add_argument("--provider", type=Path, help="Perfeng staging test binary for one single-page traversal")
+    provider.add_argument("--baseline-provider", type=Path, help="Perfeng baseline staging test binary")
+    parser.add_argument("--candidate-provider", type=Path, help="Perfeng controlled candidate staging test binary")
     parser.add_argument("--reader", type=Path, required=True, help="Argus catalog pilot binary")
     parser.add_argument("--seed", type=Path, required=True, help="Perfeng's pinned synthetic catalog example")
     parser.add_argument("--out", type=Path, required=True, help="new output directory under an existing parent")
     args = parser.parse_args()
+    if (args.baseline_provider is None) != (args.candidate_provider is None):
+        parser.error("--baseline-provider and --candidate-provider are required together")
     mitmdump = shutil.which("mitmdump")
     try:
         resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
         signal.signal(signal.SIGTERM, interrupted)
         if mitmdump is None:
             raise CaptureError("mitmdump is required on PATH")
-        capture(str(Path(mitmdump).resolve()), args.provider.resolve(), args.reader.resolve(),
-                args.seed.resolve(), args.out.resolve())
+        recorder = str(Path(mitmdump).resolve())
+        reader, seed, out = args.reader.resolve(), args.seed.resolve(), args.out.resolve()
+        if args.provider is not None:
+            capture(recorder, args.provider.resolve(), reader, seed, out)
+        else:
+            capture_comparison(recorder, args.baseline_provider.resolve(), args.candidate_provider.resolve(),
+                               reader, seed, out)
     except CaptureError as error:
         parser.exit(1, f"capture unverified: {error}\n")
     except KeyboardInterrupt:
         parser.exit(130, "capture unverified: interrupted\n")
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         parser.exit(1, "capture unverified: recorder or staging process could not complete\n")
-    print("captured one verified staging traversal")
+    print("captured one verified staging traversal" if args.provider else "captured four verified staging traversals")
 
 
 if __name__ == "__main__":

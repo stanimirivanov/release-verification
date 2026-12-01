@@ -133,3 +133,48 @@ RV_STAGING_PROVIDER="$PERFENG_TEST" RV_STAGING_READER="$ARGUS_PILOT" \
   RV_STAGING_SEED="$PERFENG_SEED" \
   python3 -B -m unittest discover -s scripts -p 'test_perf_staging_capture.py' -v
 ```
+
+## Capture the Perfeng staging pagination comparison
+
+Use the Perfeng and Argus revisions that support the three-page staging pilot.
+With the same environment and seed as the single-page run, build both Perfeng
+test executables from the same checkout. The candidate build tag enables the
+early stop for the staging comparison. Set `PERFENG_BASELINE` and
+`PERFENG_CANDIDATE` to distinct absolute output paths before building.
+
+```sh
+# In the Perfeng checkout
+CGO_ENABLED=0 go test -c -trimpath -buildvcs=false -o "$PERFENG_BASELINE" ./internal/httpapi
+CGO_ENABLED=0 go test -c -trimpath -buildvcs=false -tags rv_catalog_truncated \
+  -o "$PERFENG_CANDIDATE" ./internal/httpapi
+
+# In the Release Verification checkout
+python3 -B scripts/perf_staging_capture.py --baseline-provider "$PERFENG_BASELINE" \
+  --candidate-provider "$PERFENG_CANDIDATE" --reader "$ARGUS_PILOT" \
+  --seed "$PERFENG_SEED" --out evidence/staging-comparison
+```
+
+Each traversal runs a fresh Perfeng process and starts with a new snapshot for
+the same read-only principal. Both multi-page attempts use 208 authorized
+resources. Argus accepts the three baseline pages and resolves the checkout
+smoke profile and its approved baseline on page three. The candidate terminates
+on page two and retains the original three-page claim. Argus rejects the
+incomplete snapshot without returning a partial catalog. Both builds pass the
+eight-resource single-page control.
+
+The output directory appears after all four observations agree with the
+Argus verification of their sanitized exchanges. The `baseline`, `candidate`,
+`baseline-control`, and `candidate-control` subdirectories each contain
+`catalog.har` and `traversal.json`. The initial request has no query. Each
+continuation uses the same `page-1` or `page-2` alias in the previous response,
+its HAR request, and the following response. The metadata includes the Argus
+observation, which records the expected candidate rejection with one
+validation time. The three passing traversals include both the validation and
+final freshness times. A failed clock check or interruption leaves the
+comparison unverified and requires a new capture.
+
+```sh
+RV_STAGING_PROVIDER="$PERFENG_BASELINE" RV_STAGING_CANDIDATE="$PERFENG_CANDIDATE" \
+  RV_STAGING_READER="$ARGUS_PILOT" RV_STAGING_SEED="$PERFENG_SEED" \
+  python3 -B -m unittest discover -s scripts -p 'test_perf_staging_*.py' -v
+```
