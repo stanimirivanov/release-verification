@@ -3,8 +3,9 @@
 A Microcks → Release Verification ledger can enter live intake after the
 custodian checks it against the original provider window and authorized evidence.
 The offline verifier binds the closed ledger and restricted evidence index to
-the custodian's separately recorded approval, then runs the reviewed native
-intake twice. It leaves the private result and a replay record for the owner.
+the custodian's separately recorded approval, reconciles the original records,
+and runs the reviewed native intake twice. It publishes the private result and
+replay record together for the owner.
 [Issue #62](https://github.com/stanimirivanov/release-verification/issues/62) ·
 [Live intake specification](https://github.com/stanimirivanov/release-verification/issues/57#issuecomment-7382693173)
 
@@ -79,28 +80,66 @@ write results into a new directory within an authorized private output area.
 | File | Version 1 contract |
 | --- | --- |
 | `closed-ledger.json` | Use the draft #61 closed ledger fields: `provider`, `consumer`, `ciPolicy`, inclusive `firstSequence` and `throughSequence`, and `revisions` in original sequence order. Rows include `sequence`, `pullRequest`, `base`, `observedAt`, `event` digest, `mode`, `eligibility`, original `buildReceipt` digest when available, and known `linkedPullRequests`. Use `reason` for policy exclusions. For an empty observed window, set `throughSequence` to `firstSequence - 1`. |
-| `evidence-index.json` | Include `version: 1`, the same bounds, and file references `sourceExport`, `openingCursor`, `closingCursor`, `closingEvent` (original boundary event, or null for an empty window), `ciPolicy`, `independenceReview` and `workflowReview`. The owner-approved cursor records expose `after` (opening predecessor ordinal), `through` (closing last included ledger ordinal) and `event` (closing event digest or null). Set `workflow` and `workerClass` to the approved values for this window. Include one `revisions` entry for every ledger ordinal. |
+| `evidence-index.json` | Include `version: 1`, the same bounds, `sourceEvents` and file references `sourceExport`, `openingCursor`, `closingCursor`, `closingEvent` (final original source event or null if there are no events), `ciPolicy`, `independenceReview` and `workflowReview`. The opening cursor contains `after` (predecessor ledger ordinal) and `cursor` (original source token). The closing cursor contains `through` (last included ledger ordinal), `cursor` (original source token) and `event` (final source event digest or null). Set `workflow` and `workerClass` to the approved values for this window. Include one `revisions` entry for every ledger ordinal. |
 | Separate custodian approval | Include `version: 1`, `evidenceKind: "owner"`, `pair: "microcks/microcks → stanimirivanov/release-verification"`, the named `authority`, `decision: "approved"`, `closedAt`, `outcomesReleasedAt`, `ledgerSHA256`, `evidenceIndexSHA256`, and `reviewedIntake` containing the reviewed source `revision` and executable `sha256`. Use RFC 3339 timestamps. Use `evidenceKind: "synthetic"` for fixtures. |
+
+### Source export and original decisions
+
+The original JSON export contains the provider, opening and closing cursor
+tokens, and an ordered array of exact event digests or JSON event objects. The
+default source fields are `provider`, `after`, `through` and `events`. Event
+records use `cursor`, `observedAt` and PR coordinates `number`, `base` and
+`head`. Base and head can be SHAs or GitHub branch objects with `sha`. For
+original provider envelopes, use `sourceMapping` in the approved evidence index.
+Each mapping is an array of JSON field names. The keys `provider`, `opening`,
+`closing` and `events` select fields from the export. The keys `cursor` and
+`revision` select the event cursor and the nested PR coordinates from each
+original event. Keep the native export in its original form. The custodian
+verifies the export's provenance and consecutive coverage at the source.
+
+Keep one `sourceEvents` entry per original event, in export order. Each has an
+`event` reference and a reviewed `kind`. A `revision` includes the matching
+ledger `sequence`. A `retry` includes its earlier ledger `sequence` and the
+retry's original paired `buildReceipt`, whose image digests must match that
+revision. An `other` event includes a specific reviewed `reason` for leaving
+it outside the ledger. The last event determines the closing cursor even when
+the event adds no ledger row.
+
+When an original event lacks `observedAt`, index its original time record as
+`eventTime`. It contains `event` (the digest of those exact provider bytes),
+`record` (a reference to the original timestamped record), and optional
+`observedAtPath` (an array of field names, default `["observedAt"]`). The
+custodian verifies that the timestamp records the observation of that original
+event. Use the same structure as `mergeEvidenceTime` for a provider status
+projection that lacks its own observation timestamp.
 
 For each evidence-index revision, record `sequence`, `eligibility` and
 `linkedPullRequests` (an empty array if none are known). Index the original
-`event`, `eligibilityDecision` and `lineageReview`. If the ledger has a
-`buildReceipt`, index that exact paired receipt as well. If the revision was
-excluded or lacks timely enrollment, record the specific `reason` and omit
-`enrollment`. An original enrolled revision also has these
-`enrollment` fields:
+`event`, `eligibilityDecision` and `lineageReview`. Both review records identify
+the `provider`, `sequence`, `pullRequest`, `base`, `event` digest and
+`reviewedAt` timestamp. The eligibility decision also records the `ciPolicy`
+digest, `eligibility` and the exclusion `reason` when applicable. The lineage
+review records `linkedPullRequests`. If the ledger has a `buildReceipt`, index
+that exact paired receipt as well. If the revision was excluded or lacks timely
+enrollment, record the specific `reason` and omit `enrollment`.
+
+### Enrollment and final reports
+
+Use these `enrollment` fields for an original enrolled revision.
+
 
 | Fields | Retained inputs |
 | --- | --- |
-| `frozen`, `enrollmentReview`, `discovery` | The original outcome-free archive input, owner eligibility approval and original trusted discovery response. |
+| `frozen`, `enrollmentReview`, `discovery` | The original outcome-free archive input, owner eligibility approval with the exact `approvedSHA256` of the frozen bytes, and original trusted discovery response. The #2446 workflow retained the unprefixed approved digest in `identity.json`. |
 | `baselineBuildReceipt`, `candidateBuildReceipt` | Exact side receipts carrying `side`, `revision` and prefixed `ociManifest`. The original paired receipt has `baseline` and `candidate` objects matching those receipts. |
-| `mergeEvidence`, `mergedAt` or `observedOpenAt` | Original provider status with `number`, exact `base` and `head` (or GitHub branch objects with `sha`), `state` and `merged`. A merged record includes `mergedAt` or `merged_at`. An open record includes its original `observedAt` at or after enrollment, with the PR still open. Index the matching time. The pre-setup #2446 projection needs additional original time evidence if it cannot establish this order. |
-| `runnerBuildReceipt`, `registrations`, `files` | Original approved runner build receipt. Each signed registration entry has references to the original `document`, detached `signature` and `publicationReceipt`. Index the frozen seed and environment files in `files`. |
-| `reports`, `completion`, `paid` | An array of available final `rv live` reports, one per check. When available, provide `completion` containing local receipt reference `record` and trusted RFC 3339 time `at`. When costs are available, provide `paid` containing original `receipt` and normalized paid `export` references. The export source must match the receipt digest. |
+| `mergeEvidence`, `mergedAt` or `observedOpenAt` | Original provider status with `number`, exact `base` and `head` (or GitHub branch objects with `sha`), `state` and `merged`. A merged record includes `mergedAt` or `merged_at`. An open record includes its original `observedAt` or a separate `mergeEvidenceTime` proving that the exact PR remained open at or after enrollment. Index the matching time. Recover the original time evidence for the pre-setup or launch #2446 projection. |
+| `runnerBuildReceipt`, `runnerReview`, `registrations`, `files` | Index the original runner build receipt. The approved runner review records `runner` (registered route), `runnerSHA256` (the executable hash), `buildReceipt` (original receipt digest), and `frozenSHA256`. Match the executable hash to the verified original workflow or reviewed build reproduction. The #2446 `runner-build.txt` carries Go build metadata. If the original or reproduced executable is available, index it as `runnerBinary`. Each signed registration entry has references to the original `document`, detached `signature` and `publicationReceipt`. The custodian verifies the protected signer and registry acknowledgment. Index the frozen seed and environment files in `files`. |
+| `reports`, `completion`, `paid` | An array of available final `rv live` reports, one per check, in the order of the original completed enrollment's observations. When the original records completion, provide `completion.record` referencing the original `enrollment.json` and `completion.at` matching its RFC 3339 `completedAt`. The verifier reconciles the entire original enrollment with the frozen metadata and original reports. When costs are available, provide `paid` containing original `receipt` and normalized paid `export` references. The export source must match the receipt digest. |
 
 ## Run the offline verifier
 
-Use a Linux operator host with Python 3.11 or later. Build the binary from
+Use a Linux operator host with Python 3.11 or later and filesystem support for
+`renameat2` with `RENAME_NOREPLACE`. Use a private output parent directory. Build the binary from
 reviewed [draft PR #61 revision `bd935720da45b050b95dcba8216e3dc2980edfde`](https://github.com/stanimirivanov/release-verification/commit/bd935720da45b050b95dcba8216e3dc2980edfde)
 using the Go toolchain declared in that checkout. Retain the exact source
 revision and local binary digest in the independently supplied record. Set
@@ -116,8 +155,9 @@ The verifier checks custody and the underlying enrollment metadata for the whole
 window before reading final reports or metering. It invokes only
 `rv benchmark intake` on retained inputs. It compares two complete results
 byte for byte and confirms that native intake rejects changed ledger bytes under
-the original digest. It writes the resulting `intake-input.json`,
-`intake-result.json` and final `verification.json` with private permissions.
+the original digest. It stages `intake-input.json`, `intake-result.json` and
+`verification.json` in a private sibling directory, then publishes them
+together at the specified new path with private permissions.
 Check the recorded output digest and preserve all three files. The proof records
 whether the batch contains a complete natural archive with full-control costs.
 Check `ownerStreamReady` for the owner stream, and review each revision's

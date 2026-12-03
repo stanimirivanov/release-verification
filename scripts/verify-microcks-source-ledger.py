@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+import ctypes
 from datetime import datetime
 from decimal import Decimal
 import hashlib
@@ -24,10 +25,18 @@ REVISION = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 INTAKE_REVISION = "bd935720da45b050b95dcba8216e3dc2980edfde"
 MAX_INTAKE_OUTPUT = 128 * 1024 * 1024
 INTAKE_TIMEOUT = 120
+FROZEN_FIELDS = {"pullRequest", "base", "baselineSHA256", "candidateSHA256", "snapshot", "lineage", "eligible"}
 
 
 class VerificationError(Exception):
     pass
+
+
+class NumberToken(tuple):
+    """Distinguish JSON numbers from booleans and preserve the original numeric spelling."""
+
+    def __new__(cls, token):
+        return super().__new__(cls, (token,))
 
 
 class OriginalJSON(bytes):
@@ -63,9 +72,10 @@ def invalid_constant(_):
     raise VerificationError("nonfinite JSON value")
 
 
-def document(data, label):
+def document(data, label, *, number_tokens=False):
     try:
-        value = json.loads(data, object_pairs_hook=unique_object, parse_float=Decimal, parse_constant=invalid_constant)
+        value = json.loads(data, object_pairs_hook=unique_object, parse_float=NumberToken if number_tokens else Decimal,
+                           parse_int=NumberToken if number_tokens else int, parse_constant=invalid_constant)
     except (ValueError, VerificationError):
         raise VerificationError(f"{label} must contain one unambiguous JSON object") from None
     require(isinstance(value, dict), f"{label} must contain one JSON object")
@@ -81,7 +91,8 @@ def bound_bytes(path, expected, label):
 
 def instant(value, label):
     match = isinstance(value, str) and re.fullmatch(
-        r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})", value
+        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?"
+        r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", value
     )
     require(match, f"{label} must be an RFC 3339 timestamp")
     seconds, fraction, zone = match.groups()
@@ -108,7 +119,8 @@ def reference(root, entry, label):
 def load_custody(args):
     root, approval_path, output = (path.resolve() for path in (args.evidence, args.approval, args.out))
     require(not approval_path.is_relative_to(root), "custodian approval must be retained separately")
-    require(not output.is_relative_to(root) and not args.out.exists(), "output must be a new directory outside the evidence")
+    require(not output.is_relative_to(root) and not os.path.lexists(args.out),
+            "output must be a new directory outside the evidence")
     approval = document(read_file(approval_path, "custodian approval"), "custodian approval")
     require(approval.get("version") == 1 and approval.get("evidenceKind") in ("owner", "synthetic")
             and approval.get("pair") == PAIR and approval.get("decision") == "approved" and text(approval.get("authority")),
@@ -168,10 +180,155 @@ def provider_revision(status, side):
     return value.get("sha") if isinstance(value, dict) else value
 
 
+def matches_provider_revision(original, row):
+    return (type(original.get("number")) is int and original["number"] == row["pullRequest"]["number"]
+            and provider_revision(original, "base") == row["base"]
+            and provider_revision(original, "head") == row["pullRequest"]["head"])
+
+
+def field_at(value, path, label):
+    require(isinstance(path, list) and all(text(key) for key in path), f"{label} requires a JSON field path")
+    for key in path:
+        require(isinstance(value, dict) and key in value, f"{label} cannot locate its original field")
+        value = value[key]
+    return value
+
+
+def observation_time(root, original, original_ref, retained, field, label):
+    if field in retained:
+        source = retained[field]
+        require(isinstance(source, dict) and source.get("event") == original_ref["sha256"],
+                f"{label} timestamp record does not identify the original provider bytes")
+        timed = evidence_document(root, source, "record", label)
+        recorded_at = field_at(timed, source.get("observedAtPath", ["observedAt"]), f"{label} timestamp record")
+        observed = instant(recorded_at, f"{label} original timestamp record")
+        if "observedAt" in original:
+            require(instant(original["observedAt"], f"{label} original observation") == observed,
+                    f"{label} timestamp record conflicts with the original provider observation")
+        return observed
+    return instant(original.get("observedAt"), f"{label} original observation")
+
+
+def source_field(value, mapping, field, default):
+    return field_at(value, mapping.get(field, [default]), f"source export {field}")
+
+
+def cursor_token(value):
+    return text(value) or type(value) is int and value >= 0
+
+
+def paired_images(root, entry, row, label):
+    if entry is None:
+        return None
+    builds = document(reference(root, entry, f"{label} buildReceipt"), f"{label} buildReceipt")
+    images = []
+    for side, expected in (("baseline", row["base"]), ("candidate", row["pullRequest"]["head"])):
+        build = builds.get(side)
+        require(isinstance(build, dict) and build.get("side") == side and build.get("revision") == expected
+                and isinstance(build.get("ociManifest"), str) and DIGEST.fullmatch(build["ociManifest"]),
+                f"{label} build receipt does not identify the exact pair and images")
+        images.append(build["ociManifest"])
+    return tuple(images)
+
+
+def verify_source_window(root, index, first, through, revisions, closed_at):
+    source = evidence_document(root, index, "sourceExport", "original")
+    opening = evidence_document(root, index, "openingCursor", "source window")
+    closing = evidence_document(root, index, "closingCursor", "source window")
+    mapping = index.get("sourceMapping", {})
+    require(isinstance(mapping, dict) and set(mapping) <= {"provider", "opening", "closing", "events", "cursor",
+                                                         "revision"}, "source export mapping is invalid")
+    entries = index.get("sourceEvents")
+    originals = source_field(source, mapping, "events", "events")
+    require(isinstance(entries, list) and isinstance(originals, list) and len(entries) == len(originals),
+            "source export must account for every original event in order")
+    require(source_field(source, mapping, "provider", "provider") == PROVIDER,
+            "source export must identify the Microcks provider")
+    require(type(opening.get("after")) is int and opening["after"] == first - 1
+            and type(closing.get("through")) is int and closing["through"] == through
+            and "cursor" in opening and "cursor" in closing
+            and (opening["cursor"] is None or cursor_token(opening["cursor"]))
+            and (closing["cursor"] is None or cursor_token(closing["cursor"]))
+            and source_field(source, mapping, "opening", "after") == opening["cursor"]
+            and source_field(source, mapping, "closing", "through") == closing["cursor"],
+            "source export does not match the approved opening and closing cursors")
+    ordinal = first
+    seen = {opening["cursor"]}
+    pairs = {}
+    seen_pairs = set()
+    observed = None
+    for exported, entry in zip(originals, entries):
+        require(isinstance(entry, dict), "source window requires an index of original events")
+        original = evidence_document(root, entry, "event", "source window")
+        require(exported == original or exported == entry["event"]["sha256"],
+                "source export order or event identities do not match the retained source events")
+        cursor = source_field(original, mapping, "cursor", "cursor")
+        require(cursor_token(cursor) and cursor not in seen, "source export repeats an original event cursor")
+        seen.add(cursor)
+        at = observation_time(root, original, entry["event"], entry, "eventTime", "source event")
+        require((observed is None or observed <= at) and at <= closed_at,
+                "source export events are out of observation order or follow ledger closure")
+        observed = at
+        kind = entry.get("kind")
+        if kind == "other":
+            require("sequence" not in entry and "buildReceipt" not in entry and text(entry.get("reason")),
+                    "an unmaterialized source event requires its reviewed reason and no revision or retry")
+            continue
+        sequence = entry.get("sequence")
+        require(kind in ("revision", "retry") and type(sequence) is int and first <= sequence <= through,
+                "every revision or retry in the source export needs a closed ledger ordinal")
+        row, details = revisions[sequence - first]
+        status = source_field(original, mapping, "revision", "pull_request") if "revision" in mapping else original
+        require(isinstance(status, dict) and matches_provider_revision(status, row),
+                f"sequence {sequence} source event does not match the exact PR revision")
+        if kind == "revision":
+            require(sequence == ordinal and row.get("event") == entry["event"]["sha256"] == details["event"]["sha256"]
+                    and instant(row.get("observedAt"), f"sequence {sequence} observation time") == at
+                    and "buildReceipt" not in entry,
+                    "source export revision order, time or event does not match the closed ledger")
+            images = paired_images(root, details.get("buildReceipt"), row, f"sequence {sequence}")
+            key = (row["pullRequest"]["number"], row["base"], row["pullRequest"]["head"], images)
+            require(key not in seen_pairs, "the same source revision and build pair must remain one ledger row")
+            seen_pairs.add(key)
+            pairs[sequence] = images
+            ordinal += 1
+        else:
+            require(sequence < ordinal and pairs[sequence] is not None
+                    and paired_images(root, entry.get("buildReceipt"), row, "source retry") == pairs[sequence],
+                    "source retry must preserve an earlier materialized build pair")
+    require(ordinal == through + 1, "source export omits a closed ledger revision")
+    if entries:
+        closing_event = index.get("closingEvent")
+        require(isinstance(closing_event, dict) and closing_event.get("sha256") == entries[-1]["event"]["sha256"]
+                and closing.get("event") == closing_event["sha256"] and closing["cursor"] == cursor,
+                "closing cursor must identify the final original source event")
+        reference(root, closing_event, "original closing event")
+    else:
+        require(index.get("closingEvent") is None and closing.get("event") is None
+                and closing["cursor"] == opening["cursor"], "empty source export requires matching cursors")
+
+
+def verify_revision_reviews(root, row, details, policy, observed, closed_at, label):
+    coordinates = {key: row[key] for key in ("sequence", "pullRequest", "base", "event")}
+    coordinates["provider"] = PROVIDER
+    for field, name in (("eligibilityDecision", "eligibility decision"), ("lineageReview", "lineage review")):
+        reviewed = evidence_document(root, details, field, label)
+        require(type(reviewed.get("sequence")) is int and all(reviewed.get(key) == value for key, value in coordinates.items()),
+                f"{label} {name} does not match the exact source revision")
+        dated = instant(reviewed.get("reviewedAt"), f"{label} {name} time")
+        require(observed <= dated <= closed_at, f"{label} {name} falls outside source observation and closure")
+        if field == "eligibilityDecision":
+            require(reviewed.get("ciPolicy") == policy and reviewed.get("eligibility") == row["eligibility"]
+                    and reviewed.get("reason") == row.get("reason"),
+                    f"{label} eligibility decision does not match the retained policy and decision")
+        else:
+            require(reviewed.get("linkedPullRequests") == row.get("linkedPullRequests", []),
+                    f"{label} lineage review does not match the known linked PRs")
+
+
 def verify_premerge(root, row, retained, enrolled_at, closed_at, label):
     status = evidence_document(root, retained, "mergeEvidence", label)
-    require(status.get("number") == row["pullRequest"]["number"] and provider_revision(status, "base") == row["base"]
-            and provider_revision(status, "head") == row["pullRequest"]["head"],
+    require(matches_provider_revision(status, row),
             f"{label} original provider status does not identify the enrolled revision")
     if "mergedAt" in retained:
         merged = instant(retained["mergedAt"], f"{label} merge time")
@@ -183,7 +340,7 @@ def verify_premerge(root, row, retained, enrolled_at, closed_at, label):
     else:
         confirmed = instant(retained.get("observedOpenAt"), f"{label} open observation time")
         require(status.get("state") == "open" and status.get("merged") is False
-                and instant(status.get("observedAt"), f"{label} original open observation time") == confirmed,
+                and observation_time(root, status, retained["mergeEvidence"], retained, "mergeEvidenceTime", label) == confirmed,
                 f"{label} open observation does not match the original provider status")
         require(enrolled_at <= confirmed <= closed_at, f"{label} requires evidence the PR remained open at enrollment")
 
@@ -193,7 +350,7 @@ def verify_enrollment(root, row, details, retained, observed, closed_at, label):
             f"{label} requires the original paired build receipt for enrollment")
     frozen = evidence_document(root, retained, "frozen", label)
     require(frozen.get("pullRequest") == row["pullRequest"] and frozen.get("base") == row["base"]
-            and "observations" not in frozen and "completedAt" not in frozen,
+            and set(frozen) == FROZEN_FIELDS,
             f"{label} requires the original outcome-free enrollment for the exact revision")
     pair_receipt = evidence_document(root, details, "buildReceipt", label)
     for side, expected in (("baseline", row["base"]), ("candidate", row["pullRequest"]["head"])):
@@ -211,13 +368,17 @@ def verify_enrollment(root, row, details, retained, observed, closed_at, label):
     require(observed <= enrolled_at <= closed_at, f"{label} enrollment falls outside the reviewed source window")
     verify_premerge(root, row, retained, enrolled_at, closed_at, label)
 
-    for field in ("enrollmentReview", "runnerBuildReceipt"):
-        reference(root, retained.get(field), f"{label} {field}")
+    review = evidence_document(root, retained, "enrollmentReview", label)
+    approved = review.get("approvedSHA256")
+    frozen_pin = retained["frozen"]["sha256"]
+    require(approved in (frozen_pin, frozen_pin.removeprefix("sha256:")),
+            f"{label} original enrollment approval does not match the frozen bytes")
     snapshot = evidence_document(root, retained, "discovery", label)
     require(snapshot == frozen.get("snapshot") and snapshot.get("provider") == PROVIDER
             and snapshot.get("pullRequest") == row["pullRequest"],
             f"{label} trusted discovery does not match the original frozen snapshot")
-    verify_registration(root, retained, snapshot, label)
+    registrations = verify_registration(root, retained, snapshot, label)
+    verify_runner(root, retained, registrations, label)
     eligible, files = frozen.get("eligible"), retained.get("files")
     require(isinstance(eligible, list) and eligible and isinstance(files, list),
             f"{label} requires the frozen eligibility population and pinned files")
@@ -232,48 +393,108 @@ def verify_enrollment(root, row, details, retained, observed, closed_at, label):
     return frozen
 
 
+def signed_receipt(change, revision, label):
+    require(isinstance(change, dict) and set(change) <= {"registration", "originalOwner", "retire", "predecessor"}
+            and isinstance(change.get("registration"), dict)
+            and ("retire" not in change or type(change["retire"]) is bool)
+            and all(isinstance(change.get(field, ""), str) for field in ("originalOwner", "predecessor")),
+            f"{label} signed publication change is invalid")
+    registration = dict(change["registration"])
+    if registration.get("capability") == "":
+        del registration["capability"]  # The native receipt omits the optional empty capability.
+    receipt = {"registration": registration, "registrationRevision": revision}
+    for source, target in (("originalOwner", "originalOwner"), ("retire", "retired"), ("predecessor", "predecessor")):
+        if change.get(source):
+            receipt[target] = change[source]
+    return receipt
+
+
 def verify_registration(root, retained, snapshot, label):
     signed = retained.get("registrations")
     require(isinstance(signed, list) and signed, f"{label} requires the protected registrations")
     acknowledged = []
     for entry in signed:
         require(isinstance(entry, dict), f"{label} registration references are invalid")
-        reference(root, entry.get("document"), f"{label} registration document")
+        original = evidence_document(root, entry, "document", label)
         reference(root, entry.get("signature"), f"{label} registration signature")
-        receipts = evidence_document(root, entry, "publicationReceipt", label)
+        receipt = evidence_document(root, entry, "publicationReceipt", label)
         revision = entry["document"]["sha256"].removeprefix("sha256:")
-        if "changes" in receipts:
-            require(receipts.get("publicationRevision") == revision, f"{label} publication does not match the signed document")
-            receipts = receipts["changes"]
+        if "changes" in original:
+            changes = original["changes"]
+            require(set(original) == {"changes"} and isinstance(changes, list) and changes,
+                    f"{label} signed publication must contain changes")
+            receipts = [signed_receipt(change, revision, label) for change in changes]
+            expected = {"publicationRevision": revision, "changes": receipts}
         else:
-            receipts = [receipts]
-        require(isinstance(receipts, list) and all(isinstance(item, dict) and item.get("registrationRevision") == revision
-                for item in receipts), f"{label} publication receipt does not match the signed document")
+            expected = signed_receipt({"registration": original}, revision, label)
+            receipts = [expected]
+        require(receipt == expected, f"{label} publication receipt does not match the signed document")
         acknowledged.extend(receipts)
     obligations = snapshot.get("obligations")
     require(isinstance(obligations, list) and obligations and all(isinstance(item, dict)
+            and item.get("status") == "unverified" and not item.get("retired")
             and {key: value for key, value in item.items() if key != "status"} in acknowledged for item in obligations),
             f"{label} trusted discovery contains an unacknowledged registration")
+    return [item["registration"] for item in obligations]
+
+
+def verify_runner(root, retained, registrations, label):
+    reference(root, retained.get("runnerBuildReceipt"), f"{label} original runner build receipt")
+    review = evidence_document(root, retained, "runnerReview", label)
+    require(review.get("buildReceipt") == retained["runnerBuildReceipt"]["sha256"]
+            and review.get("frozenSHA256") == retained["frozen"]["sha256"],
+            f"{label} runner review does not match the original build receipt and frozen bytes")
+    binary = review.get("runnerSHA256")
+    require(isinstance(binary, str) and DIGEST.fullmatch(binary) and text(review.get("runner"))
+            and all(item.get("runner") == review["runner"]
+                    and item.get("consumerRevision") == item.get("assertionRevision") == binary.removeprefix("sha256:")
+                    for item in registrations),
+            f"{label} runner review does not match the registration route and binary pins")
+    if "runnerBinary" in retained:
+        reference(root, retained["runnerBinary"], f"{label} retained runner binary")
+        require(retained["runnerBinary"]["sha256"] == binary, f"{label} retained runner binary does not match the approved pin")
+
+
+def require_field_spelling(obj, fields, label):
+    folded = {field.casefold() for field in fields}
+    require(isinstance(obj, dict) and all(key in fields or key.casefold() not in folded for key in obj),
+            f"{label} uses an invalid field name")
 
 
 def attach_controls(root, revision, retained, label):
     reports = retained.get("reports")
     require(isinstance(reports, list), f"{label} requires an index of all retained final reports")
     frozen = revision["enrollment"]
+    parsed = []
     observations = []
     for report in reports:
         data = reference(root, report, f"{label} final report")
-        document(data, f"{label} final report")
+        original = document(data, f"{label} final report", number_tokens=True)
+        require_field_spelling(original, {"attempts"}, f"{label} final report")
+        attempts = original.get("attempts")
+        require(isinstance(attempts, list), f"{label} final report requires original attempts")
+        for attempt in attempts:
+            require_field_spelling(attempt, {"outcome"}, f"{label} final report attempt")
+        parsed.append({"report": original})
         observations.append({"report": OriginalJSON(data)})
-    frozen["observations"] = observations
     if "completion" in retained:
         completed = retained["completion"]
         require(isinstance(completed, dict), f"{label} has an invalid completion record")
-        reference(root, completed.get("record"), f"{label} completion receipt")
-        require(instant(completed.get("at"), f"{label} completion time") >=
-                instant(frozen["lineage"]["enrolledAt"], f"{label} enrollment time"),
+        raw = reference(root, completed.get("record"), f"{label} original completed enrollment")
+        final = document(raw, f"{label} original completed enrollment", number_tokens=True)
+        require(set(final) == FROZEN_FIELDS | {"observations", "completedAt"},
+                f"{label} original completed enrollment requires exact fields")
+        finished_at = instant(final["completedAt"], f"{label} original completion time")
+        require(instant(completed.get("at"), f"{label} indexed completion time") == finished_at,
+                f"{label} completion time does not match the original enrollment")
+        require(finished_at >= instant(frozen["lineage"]["enrolledAt"], f"{label} enrollment time"),
                 f"{label} completion precedes enrollment")
-        frozen["completedAt"] = completed["at"]
+        frozen_bytes = reference(root, retained.get("frozen"), f"{label} frozen")
+        original_frozen = document(frozen_bytes, f"{label} frozen", number_tokens=True)
+        require(all(final[key] == original_frozen[key] for key in FROZEN_FIELDS) and final["observations"] == parsed,
+                f"{label} original completed enrollment does not match the frozen enrollment and final reports")
+        frozen["completedAt"] = final["completedAt"]
+    frozen["observations"] = observations
     if "paid" in retained:
         paid = retained["paid"]
         require(isinstance(paid, dict), f"{label} has an invalid paid record")
@@ -295,26 +516,15 @@ def build_manifest(root, approval, closed_at, ledger_bytes, index_bytes):
     rows, decisions = ledger.get("revisions"), index.get("revisions")
     require(isinstance(rows, list) and isinstance(decisions, list) and len(rows) == len(decisions) == through - first + 1,
             "evidence index must account for every source revision")
-    for field in ("sourceExport", "ciPolicy", "independenceReview", "workflowReview"):
+    for field in ("ciPolicy", "independenceReview", "workflowReview"):
         reference(root, index.get(field), field)
     require(ledger.get("ciPolicy") == index["ciPolicy"]["sha256"], "closed ledger CI policy does not match the reviewed policy")
     require(text(index.get("workflow")) and text(index.get("workerClass")), "reviewed workflow and worker class are required")
-    opening = evidence_document(root, index, "openingCursor", "source window")
-    closing = evidence_document(root, index, "closingCursor", "source window")
-    require(type(opening.get("after")) is int and opening["after"] == first - 1
-            and type(closing.get("through")) is int and closing["through"] == through,
-            "approved source cursors do not match the closed sequence bounds")
-    if index.get("closingEvent") is not None:
-        reference(root, index["closingEvent"], "original closing event")
-        require(closing.get("event") == index["closingEvent"]["sha256"],
-                "closing cursor does not match the original closing event")
-    else:
-        require(not rows and closing.get("event") is None, "nonempty window requires the original closing event")
-
     revisions = []
     controls = []
     observed = None
-    for sequence, (row, details) in enumerate(zip(rows, decisions), first):
+    revision_evidence = list(zip(rows, decisions))
+    for sequence, (row, details) in enumerate(revision_evidence, first):
         require(isinstance(row, dict) and set(row) <= {"sequence", "pullRequest", "base", "observedAt", "event",
                 "mode", "eligibility", "buildReceipt", "linkedPullRequests", "reason"} and isinstance(details, dict)
                 and type(row.get("sequence")) is int and type(details.get("sequence")) is int
@@ -322,14 +532,17 @@ def build_manifest(root, approval, closed_at, ledger_bytes, index_bytes):
                 "every revision must have its original consecutive ordinal")
         observed = check_coordinates(row, details, observed, closed_at)
         label = f"sequence {sequence}"
-        for field in ("event", "eligibilityDecision", "lineageReview"):
-            reference(root, details.get(field), f"{label} {field}")
+        reference(root, details.get("event"), f"{label} event")
         require(row.get("event") == details["event"]["sha256"], f"{label} event does not match the closed ledger")
         if "buildReceipt" in row or "buildReceipt" in details:
             reference(root, details.get("buildReceipt"), f"{label} buildReceipt")
             require(row.get("buildReceipt") == details["buildReceipt"]["sha256"],
                     f"{label} build receipt does not match the closed ledger")
-
+        verify_revision_reviews(root, row, details, ledger["ciPolicy"], observed, closed_at, label)
+    verify_source_window(root, index, first, through, revision_evidence, closed_at)
+    for row, details in revision_evidence:
+        label = f"sequence {row['sequence']}"
+        observed = instant(row["observedAt"], f"{label} observation time")
         revision = dict(row)
         enrolled = details.get("enrollment")
         if enrolled is not None:
@@ -406,6 +619,22 @@ def native_intake(executable, output_parent, data):
         return process.returncode, output.read(), errors.read()
 
 
+def publish_output(output, files):
+    # Linux renameat2 makes the finished directory visible atomically and refuses any existing destination.
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError:
+        raise VerificationError("output publication requires Linux renameat2") from None
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    at_fdcwd, rename_noreplace = -100, 1
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".microcks-intake-") as staging:
+        for name, data in files:
+            with (Path(staging) / name).open("xb") as file:
+                file.write(data)
+        require(rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(output), rename_noreplace) == 0,
+                "unable to publish the complete output to a new directory")
+
 def replay(args, executable, approval, manifest, ledger_bytes):
     encoded = json_bytes(manifest)
     status, original, _ = native_intake(executable, args.out.parent, encoded)
@@ -438,11 +667,8 @@ def replay(args, executable, approval, manifest, ledger_bytes):
         "completeNaturalArchive": complete,
         "ownerStreamReady": approval["evidenceKind"] == "owner" and complete,
     }
-    args.out.mkdir(mode=0o700)
-    for name, data in (("intake-input.json", encoded), ("intake-result.json", original),
-                       ("verification.json", json_bytes(proof))):
-        with (args.out / name).open("xb") as file:
-            file.write(data)
+    publish_output(args.out, (("intake-input.json", encoded), ("intake-result.json", original),
+                              ("verification.json", json_bytes(proof))))
     print(f"Microcks {approval['evidenceKind']} replay verified. Review readiness in the restricted output.")
 
 
