@@ -166,10 +166,17 @@ in `missingStreams` until the parent ticket assembles both streams. The
 holdout split, archive and census are native intake results. Keep their contents
 within the authorized store.
 
-Run the fixture replay against the same reviewed draft binary using
-`RV_INTAKE_CLI="$RV" python3 -B -m unittest discover -s scripts -p 'test_microcks_source_ledger.py'`.
-The fixture uses isolated local test data and a synthetic runner. Native replay
-tests require the explicit draft binary path.
+The Catalog provider conformance workflow builds the reviewed #61 CLI in a
+separate checkout and runs the full synthetic Microcks ledger suite. To run
+the same check locally, use the reviewed binary and run:
+
+```sh
+RV_INTAKE_CLI="$RV" python3 -B scripts/test_microcks_source_ledger.py
+```
+
+This entry point fails if the binary is missing or any test is skipped. It
+uses isolated synthetic data and a synthetic runner. Owner-stream acceptance
+still requires the restricted originals and custodian approval.
 
 ## Collect a fresh eligible episode if the #2446 originals are insufficient
 

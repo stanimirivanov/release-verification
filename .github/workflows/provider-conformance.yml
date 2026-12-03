@@ -6,6 +6,44 @@ permissions:
   contents: read
   actions: read
 jobs:
+  microcks-ledger:
+    name: Synthetic Microcks ledger
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      REVIEWED_INTAKE_REVISION: bd935720da45b050b95dcba8216e3dc2980edfde
+    steps:
+      - name: Check out ledger tests
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: release-verification
+          persist-credentials: false
+      - name: Check out reviewed intake
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ env.REVIEWED_INTAKE_REVISION }}
+          path: reviewed-intake
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: reviewed-intake/go.mod
+          cache-dependency-path: reviewed-intake/go.sum
+      - name: Build the reviewed intake CLI
+        working-directory: reviewed-intake
+        env:
+          RV_INTAKE_CLI: ${{ runner.temp }}/rv-reviewed-intake
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVIEWED_INTAKE_REVISION"
+          go build -mod=readonly -trimpath -o "$RV_INTAKE_CLI" ./cmd/rv
+      - name: Run every synthetic Microcks ledger test
+        working-directory: release-verification
+        env:
+          RV_INTAKE_CLI: ${{ runner.temp }}/rv-reviewed-intake
+        run: python3 -B scripts/test_microcks_source_ledger.py
+
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

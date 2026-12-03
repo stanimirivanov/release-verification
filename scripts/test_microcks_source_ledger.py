@@ -645,3 +645,16 @@ json.dump({"attempts": attempts}, sys.stdout)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("merge time does not match the original provider status", result.stderr)
         self.assertFalse(self.bundle.output.exists())
+
+
+if __name__ == "__main__":
+    if not RV or not Path(RV).is_file() or not os.access(RV, os.X_OK):
+        sys.exit("RV_INTAKE_CLI must point to an executable reviewed intake binary")
+
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(MicrocksSourceLedgerTest)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if result.skipped:
+        sys.exit(f"Synthetic Microcks ledger suite skipped {len(result.skipped)} test(s)")
+    if result.testsRun == 0:
+        sys.exit("No synthetic Microcks ledger tests ran")
+    sys.exit(0 if result.wasSuccessful() else 1)
