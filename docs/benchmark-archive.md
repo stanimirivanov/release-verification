@@ -160,6 +160,10 @@ done
 
 Use the same private live directory for retries so each final report includes retained earlier attempts. A mismatched discovery revision leaves the frozen episode incomplete. Keep the final report for each check in `observations` and record a trusted `completedAt` when the full control completes. Run `rv benchmark archive` with that enrollment and import paid costs from the same authorized workflow using its original metering receipt. Include the required setup and selector overhead alongside attempt costs. Keep the original costless archive and rerun the archive and split commands to verify their identities. The owner-approved policy, registry evidence and provider receipts stay with it. An episode with missing control or paid evidence stays visible as excluded from the natural split.
 
+For live intake, follow the [Microcks source ledger verification](microcks-source-ledger.md)
+procedure to bind the original window and restricted evidence index to the
+custodian's separately retained approval and replay native intake.
+
 ## Pair inventory and natural history
 
 | Provider → consumer | Available evidence | Natural controls admitted |
