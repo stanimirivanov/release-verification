@@ -407,21 +407,24 @@ def build_manifest(root, evidence_kind, closed_at, ledger_bytes, index_bytes):
     ]}
 
 
-def encode_json(value):
+def encode_json(value, *, sort_keys=True):
     # Go retains JSON number tokens carried in native runner output. Embed that
     # validated object as-is so its archive identity matches the original report.
     if isinstance(value, OriginalJSON):
         return value
     if isinstance(value, dict):
-        entries = (encode_json(key) + b":" + encode_json(value[key]) for key in sorted(value))
+        keys = sorted(value) if sort_keys else value
+        entries = (encode_json(key, sort_keys=sort_keys) + b":" + encode_json(value[key], sort_keys=sort_keys)
+                   for key in keys)
         return b"{" + b",".join(entries) + b"}"
     if isinstance(value, list):
-        return b"[" + b",".join(encode_json(item) for item in value) + b"]"
+        return b"[" + b",".join(encode_json(item, sort_keys=sort_keys) for item in value) + b"]"
     return json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
 
 
-def json_bytes(value):
-    return encode_json(value) + b"\n"
+def json_bytes(value, *, sort_keys=True):
+    """Encode a JSON document with original number tokens and optional key sorting."""
+    return encode_json(value, sort_keys=sort_keys) + b"\n"
 
 
 def verify_executable(path, reviewed):
