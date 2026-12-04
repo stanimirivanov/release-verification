@@ -11,6 +11,7 @@ import unittest
 
 SCRIPT = Path(__file__).with_name("verify-microcks-source-ledger.py")
 ADAPTER = Path(__file__).with_name("export-microcks-source-ledger.py")
+ASSEMBLER = Path(__file__).with_name("assemble-microcks-evidence-bundle.py")
 PAIR = "microcks/microcks → stanimirivanov/release-verification"
 RV = os.environ.get("RV_INTAKE_CLI")
 INTAKE_REVISION = "bd935720da45b050b95dcba8216e3dc2980edfde"
@@ -24,6 +25,10 @@ def write_json(path, value):
     data = (json.dumps(value, indent=2) + "\n").encode()
     path.write_bytes(data)
     return data
+
+
+def tree_bytes(root):
+    return {path.relative_to(root): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
 
 class EvidenceBundle:
@@ -315,10 +320,7 @@ class MicrocksSourceLedgerTest(unittest.TestCase):
         for destination in (source_output, repeated):
             exported = self.export_source(manifest, destination)
             self.assertEqual(exported.returncode, 0, exported.stderr)
-        self.assertEqual(
-            {path.relative_to(source_output): path.read_bytes() for path in source_output.rglob("*") if path.is_file()},
-            {path.relative_to(repeated): path.read_bytes() for path in repeated.rglob("*") if path.is_file()},
-        )
+        self.assertEqual(tree_bytes(source_output), tree_bytes(repeated))
 
         ledger = json.loads((source_output / "closed-ledger.json").read_bytes())
         index = json.loads((source_output / "evidence-index.json").read_bytes())
@@ -340,19 +342,28 @@ class MicrocksSourceLedgerTest(unittest.TestCase):
         self.assertEqual(ledger["revisions"][1]["buildReceipt"], changed["sha256"])
         self.assertEqual(ledger["revisions"][2]["reason"], exclusion)
 
-        # Add the independently prepared fixture evidence and approve the final assembled bytes.
-        index.update({key: bundle.index[key] for key in ("independenceReview", "workflowReview", "workflow", "workerClass")})
-        index["revisions"][0]["enrollment"] = enrolled["enrollment"]
-        for path in bundle.root.iterdir():
-            target = source_output / path.name
-            if not target.exists():
-                target.write_bytes(path.read_bytes())
-        write_json(source_output / "evidence-index.json", index)
-        approval = json.loads(bundle.owner.read_bytes())
-        approval["ledgerSHA256"] = digest((source_output / "closed-ledger.json").read_bytes())
-        approval["evidenceIndexSHA256"] = digest((source_output / "evidence-index.json").read_bytes())
-        write_json(bundle.owner, approval)
-        bundle.root = source_output
+        attachment = {"sequence": 1, "event": ledger["revisions"][0]["event"], "enrollment": enrolled["enrollment"]}
+        assembly = self.assembly_manifest(source_output, [attachment])
+        assembled, assembled_again = self.work / "assembled", self.work / "assembled-again"
+        for destination in (assembled, assembled_again):
+            result = self.assemble(source_output, assembly, destination)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(tree_bytes(assembled), tree_bytes(assembled_again))
+        self.assertEqual(tree_bytes(source_output), tree_bytes(repeated))
+        self.assertEqual((assembled / "source-evidence-index.json").read_bytes(),
+                         (source_output / "evidence-index.json").read_bytes())
+        for name, original in tree_bytes(source_output).items():
+            if name != Path("evidence-index.json"):
+                self.assertEqual((assembled / name).read_bytes(), original)
+        final_index = json.loads((assembled / "evidence-index.json").read_bytes())
+        self.assertEqual(final_index["sourceEvidenceIndex"], {
+            "path": "source-evidence-index.json", "sha256": assembly["source"]["evidenceIndexSHA256"],
+        })
+        report = final_index["revisions"][0]["enrollment"]["reports"][0]
+        original_report = enrolled["enrollment"]["reports"][0]
+        self.assertEqual(report["sha256"], original_report["sha256"])
+        self.assertEqual((assembled / report["path"]).read_bytes(), (bundle.root / original_report["path"]).read_bytes())
+        self.approve_assembled(assembled)
         result = bundle.verify(RV)
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -364,6 +375,150 @@ class MicrocksSourceLedgerTest(unittest.TestCase):
         self.assertEqual(episode["id"], complete["episode"])
         self.assertEqual(missing["exclusions"], [unavailable])
         self.assertEqual(excluded["exclusions"], [exclusion])
+
+        (assembled / "source-evidence-index.json").write_bytes(b"{}")
+        bundle.output = self.work / "tampered-source-index"
+        result = bundle.verify(RV)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("original source evidence index digest", result.stderr)
+        self.assertFalse(bundle.output.exists())
+
+    @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
+    def test_assembly_replays_missing_controls_and_billing_as_gaps(self):
+        source, attachment = self.enrolled_assembly_inputs()
+        enrollment = attachment["enrollment"]
+        enrollment["reports"] = []
+        del enrollment["completion"], enrollment["paid"]
+        output = self.work / "assembled"
+
+        result = self.assemble(source, self.assembly_manifest(source, [attachment]), output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.approve_assembled(output)
+        result = self.bundle.verify(RV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        proof = json.loads((self.bundle.output / "verification.json").read_bytes())
+        self.assertFalse(proof["completeNaturalArchive"])
+        replay = json.loads((self.bundle.output / "intake-result.json").read_bytes())
+        episode, = replay["episodes"]
+        self.assertIn("incomplete or contradictory full control", episode["exclusions"])
+        self.assertIn("control completion time unavailable", episode["exclusions"])
+        self.assertEqual(episode["costGaps"], ["paid owner export unavailable"])
+
+    @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
+    def test_assembly_rejects_a_report_from_another_request(self):
+        source, attachment = self.enrolled_assembly_inputs()
+        enrollment = attachment["enrollment"]
+        report = json.loads((self.bundle.root / enrollment["reports"][0]["path"]).read_bytes())
+        report["request"]["requestID"] = "0" * 64
+        for attempt in report["attempts"]:
+            attempt["requestID"] = report["request"]["requestID"]
+        enrollment["reports"] = [self.bundle.record("wrong-request-report.json", report)]
+        del enrollment["completion"], enrollment["paid"]
+        output = self.work / "assembled"
+
+        result = self.assemble(source, self.assembly_manifest(source, [attachment]), output)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("final report does not match the pinned request or scenario", result.stderr)
+        self.assertFalse(output.exists())
+
+    @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
+    def test_assembly_records_a_supplied_enrollment_gap(self):
+        source, attachment = self.enrolled_assembly_inputs()
+        del attachment["enrollment"]
+        reason = "reviewed original enrollment is unavailable in this fixture"
+        attachment["reason"] = reason
+        output = self.work / "assembled"
+
+        result = self.assemble(source, self.assembly_manifest(source, [attachment]), output)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.approve_assembled(output)
+        result = self.bundle.verify(RV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replay = json.loads((self.bundle.output / "intake-result.json").read_bytes())
+        episode, = replay["episodes"]
+        self.assertEqual(episode["exclusions"], [reason])
+
+    @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
+    def test_assembly_rejects_invalid_attachments_without_publishing(self):
+        source, attachment = self.enrolled_assembly_inputs()
+        evidence = attachment["enrollment"]
+        exported_bytes = tree_bytes(source)
+        baseline = json.loads((self.bundle.root / evidence["baselineBuildReceipt"]["path"]).read_bytes())
+        baseline["ociManifest"] = "sha256:" + "0" * 64
+        wrong_build = self.bundle.record("wrong-build.json", baseline)
+        paid = json.loads((self.bundle.root / evidence["paid"]["export"]["path"]).read_bytes())
+        paid["episode"] = "another-episode"
+        wrong_paid = self.bundle.record("wrong-paid.json", paid)
+        cases = [
+            ("duplicate", [attachment, attachment], "duplicate attachments"),
+            ("unknown", [{**attachment, "sequence": 2}], "does not identify a source revision"),
+            ("event", [{**attachment, "event": "sha256:" + "0" * 64}], "does not match the original event digest"),
+            ("digest", [{**attachment, "enrollment": {
+                **evidence, "frozen": {**evidence["frozen"], "sha256": "sha256:" + "0" * 64},
+            }}], "frozen digest does not match"),
+            ("build", [{**attachment, "enrollment": {
+                **evidence, "baselineBuildReceipt": wrong_build,
+            }}], "baseline build does not match the exact frozen revision and image"),
+            ("billing", [{**attachment, "enrollment": {
+                **evidence, "paid": {**evidence["paid"], "export": wrong_paid},
+            }}], "native intake rejected the assembled evidence"),
+            ("malformed", [{**attachment, "enrollment": {
+                **evidence, "paid": {**evidence["paid"], "originalReceipt": evidence["paid"]["receipt"]},
+            }}], "paid fields are invalid"),
+        ]
+        for name, revisions, diagnostic in cases:
+            with self.subTest(case=name):
+                output = self.work / f"rejected-{name}"
+                result = self.assemble(source, self.assembly_manifest(source, revisions), output)
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertFalse(output.exists())
+                self.assertEqual(list(self.work.glob(".microcks-intake-*")), [])
+        self.assertEqual(tree_bytes(source), exported_bytes)
+
+    def enrolled_assembly_inputs(self):
+        self.complete_fixture()
+        source, manifest = self.work / "exported", self.single_revision_source_input()
+        retained = self.bundle.index["revisions"][0]
+        manifest["events"][0]["buildReceipt"] = retained["buildReceipt"]
+        result = self.export_source(manifest, source)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return source, {"sequence": 1, "event": manifest["events"][0]["event"]["sha256"],
+                        "enrollment": retained["enrollment"]}
+
+    def assembly_manifest(self, source, revisions):
+        workflow_fields = ("independenceReview", "workflowReview", "workflow", "workerClass")
+        return {
+            "version": 1,
+            "evidenceKind": "synthetic",
+            "source": {
+                "ledgerSHA256": digest((source / "closed-ledger.json").read_bytes()),
+                "evidenceIndexSHA256": digest((source / "evidence-index.json").read_bytes()),
+            },
+            "reviewedIntake": {"revision": INTAKE_REVISION, "sha256": digest(Path(RV).read_bytes())},
+            **{key: self.bundle.index[key] for key in workflow_fields},
+            "revisions": revisions,
+        }
+
+    def assemble(self, source, manifest, output):
+        path = self.bundle.root / "assembly-input.json"
+        write_json(path, manifest)
+        return subprocess.run(
+            [sys.executable, "-B", ASSEMBLER, "--source", source, "--input", path, "--rv", RV, "--out", output],
+            capture_output=True, text=True, check=False,
+        )
+
+    def approve_assembled(self, output):
+        # The fixture custodian keeps the approval apart from assembly inputs and outputs.
+        approval = json.loads(self.bundle.owner.read_bytes())
+        approval["ledgerSHA256"] = digest((output / "closed-ledger.json").read_bytes())
+        approval["evidenceIndexSHA256"] = digest((output / "evidence-index.json").read_bytes())
+        write_json(self.bundle.owner, approval)
+        self.bundle.root = output
 
     def test_altered_ledger_is_rejected_against_independently_retained_digest(self):
         self.bundle.ledger["revisions"][0]["pullRequest"]["number"] = 102
