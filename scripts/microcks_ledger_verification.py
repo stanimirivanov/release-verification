@@ -325,6 +325,15 @@ def attach_controls(root, revision, retained, label):
         require(isinstance(paid, dict), f"{label} has an invalid paid record")
         reference(root, paid.get("receipt"), f"{label} original cost receipt")
         export = evidence_document(root, paid, "export", label)
+        # The pinned intake's case-insensitive struct decoder can overwrite canonical fields.
+        require_field_spelling(export, {"episode", "workflow", "workerClass", "source", "records"},
+                               f"{label} paid export")
+        records = export.get("records")
+        if isinstance(records, list):
+            record_fields = {"kind", "producer", "attemptID", "environment", "selector",
+                             "recordID", "sourceRecordID", "paidMilliseconds"}
+            for record in records:
+                require_field_spelling(record, record_fields, f"{label} paid record")
         require(export.get("source") == paid["receipt"]["sha256"],
                 f"{label} cost export does not match the original cost receipt")
         revision["paidExport"] = export
@@ -341,7 +350,8 @@ def build_manifest(root, evidence_kind, closed_at, ledger_bytes, index_bytes):
     rows, decisions = ledger.get("revisions"), index.get("revisions")
     require(isinstance(rows, list) and isinstance(decisions, list) and len(rows) == len(decisions) == through - first + 1,
             "evidence index must account for every source revision")
-    if evidence_kind == "synthetic" and "sourceEvidenceIndex" in index:
+    if "sourceEvidenceIndex" in index:
+        require(evidence_kind == "synthetic", "assembled evidence requires synthetic approval")
         reference(root, index["sourceEvidenceIndex"], "original source evidence index")
     for field in ("ciPolicy", "independenceReview", "workflowReview"):
         reference(root, index.get(field), field)

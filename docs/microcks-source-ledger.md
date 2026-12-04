@@ -206,7 +206,8 @@ directory and the SHA-256 digest of the original bytes.
 
 When controls are unavailable, list the retained reports or use an empty
 `reports` array. Include `completion` only with the original matching completion
-record. Omit `paid` when billing evidence is unavailable. The native intake
+record. Omit `paid` when billing evidence is unavailable. Use the native paid
+export field names exactly, including their capitalization. The native intake
 keeps the existing exclusions and cost gaps for incomplete episodes.
 
 Assembly preserves `closed-ledger.json` and the source records byte for byte.
@@ -221,8 +222,9 @@ staging directory. Invalid or conflicting attachments fail before publication.
 
 Have the synthetic fixture custodian record the closed ledger digest and the
 **final** `evidence-index.json` digest in the separate synthetic approval.
-Use that approval to replay the assembled directory with the verifier below.
-Source approval and live acceptance are handled under issue #62.
+The verifier requires synthetic approval for an index with `sourceEvidenceIndex`
+and checks the digest of the original source index. Source approval and live
+acceptance are handled under issue #62.
 
 ### Enrollment and final reports
 

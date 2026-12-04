@@ -384,6 +384,37 @@ class MicrocksSourceLedgerTest(unittest.TestCase):
         self.assertFalse(bundle.output.exists())
 
     @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
+    def test_assembled_synthetic_evidence_requires_a_synthetic_approval(self):
+        source, attachment = self.enrolled_assembly_inputs()
+        assembled = self.work / "assembled"
+        result = self.assemble(source, self.assembly_manifest(source, [attachment]), assembled)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.approve_assembled(assembled)
+        approval = json.loads(self.bundle.owner.read_bytes())
+        approval["evidenceKind"] = "owner"
+        write_json(self.bundle.owner, approval)
+
+        result = self.bundle.verify(RV)
+
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("assembled evidence requires synthetic approval", result.stderr)
+        self.assertFalse(self.bundle.output.exists())
+
+    @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
+    def test_legacy_evidence_index_accepts_owner_approval(self):
+        self.complete_fixture()
+        self.bundle.approve_fixture()
+        approval = json.loads(self.bundle.owner.read_bytes())
+        approval["evidenceKind"] = "owner"
+        write_json(self.bundle.owner, approval)
+
+        result = self.bundle.verify(RV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        proof = json.loads((self.bundle.output / "verification.json").read_bytes())
+        self.assertTrue(proof["ownerStreamReady"])
+
+    @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
     def test_assembly_replays_missing_controls_and_billing_as_gaps(self):
         source, attachment = self.enrolled_assembly_inputs()
         enrollment = attachment["enrollment"]
@@ -422,6 +453,28 @@ class MicrocksSourceLedgerTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("final report does not match the pinned request or scenario", result.stderr)
         self.assertFalse(output.exists())
+
+    @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
+    def test_assembly_rejects_ambiguous_paid_export_fields(self):
+        source, attachment = self.enrolled_assembly_inputs()
+        enrollment = attachment["enrollment"]
+        paid = enrollment["paid"]
+        original = json.loads((self.bundle.root / paid["export"]["path"]).read_bytes())
+        first, *remaining = original["records"]
+        cases = (
+            ("source", {**original, "\u017fource": "sha256:" + "0" * 64}, "paid export"),
+            ("amount", {**original, "records": [{**first, "paidMilli\u017feconds": 20}, *remaining]}, "paid record"),
+        )
+        for name, export, diagnostic in cases:
+            with self.subTest(field=name):
+                paid["export"] = self.bundle.record(f"ambiguous-{name}.json", export)
+                output = self.work / f"rejected-{name}"
+
+                result = self.assemble(source, self.assembly_manifest(source, [attachment]), output)
+
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{diagnostic} uses an invalid field name", result.stderr)
+                self.assertFalse(output.exists())
 
     @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
     def test_assembly_records_a_supplied_enrollment_gap(self):
