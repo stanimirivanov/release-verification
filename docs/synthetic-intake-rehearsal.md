@@ -13,7 +13,10 @@ Use Python 3.11 or newer and the locally built `rv` from the exact reviewed
 Build from a clean local checkout of that revision with Go 1.27.4 and cached
 modules. Put the Go 1.27.4 executable directly on `PATH`. Set
 `RV_REVIEWED_SOURCE` to the clean checkout and run from this repository's
-root. Pass the binary's retained build digest to the rehearsal for verification.
+root. Pass the binary's retained build digest to the rehearsal. Before running
+intake, the rehearsal checks the digest and inspects the embedded Go build
+metadata for the `rv` command, the exact reviewed revision, an unmodified source
+checkout, and Go 1.27.4.
 
 ```sh
 set -eu
@@ -43,8 +46,9 @@ RV_INTAKE_CLI="$RV" python3 -B scripts/test_synthetic_intake.py
 The rehearsal publishes the combined `intake-input.json` and both byte-identical
 native results together at the new output path. Each stream retains its closed
 ledger bytes, source digest, and revision references. The combined batch also
-retains the producers' independence reviews. Intake checks the closed ledgers
-under their original digests and archives an episode for each pair.
+retains the producers' independence reviews, JSON object member order, and
+original number tokens. Intake checks the closed ledgers under their original
+digests and archives an episode for each pair.
 
 The retained fixtures produce two groups in chronological order. Microcks
 PR #101 is a complete, confirmed-break holdout. Perfeng PR #123 appears later

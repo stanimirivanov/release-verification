@@ -17,6 +17,7 @@ from microcks_ledger_verification import INTAKE_REVISION, OriginalJSON, json_byt
 
 ARGUS = ("stanimirivanov/perfeng-control-plane", "stanimirivanov/argus")
 MICROCKS = (PROVIDER, CONSUMER)
+REVIEWED_GO_VERSION = "go1.27.4"
 
 
 def pair_name(pair):
@@ -52,6 +53,24 @@ def producer_input(path, pair):
     return streams[0], reviews
 
 
+def verify_build_revision(executable):
+    """Check embedded Go build information without running the binary."""
+    label = "reviewed intake executable build metadata"
+    try:
+        result = subprocess.run(
+            ["go", "version", "-m", "-json", executable], check=True, capture_output=True, timeout=30,
+            env={**os.environ, "GOENV": "off", "GOTOOLCHAIN": "local", "GOPROXY": "off", "GOSUMDB": "off"},
+        )
+        build = document(result.stdout, label)
+        settings = unique_object((entry["Key"], entry["Value"]) for entry in build["Settings"])
+    except (OSError, KeyError, TypeError, VerificationError, subprocess.SubprocessError):
+        raise VerificationError(f"unable to read {label} with local {REVIEWED_GO_VERSION}") from None
+    require(build.get("Path") == "github.com/stanimirivanov/release-verification/cmd/rv"
+            and build.get("GoVersion") == REVIEWED_GO_VERSION
+            and settings.get("vcs.revision") == INTAKE_REVISION and settings.get("vcs.modified") == "false",
+            f"{label} must identify clean rv revision {INTAKE_REVISION} built with {REVIEWED_GO_VERSION}")
+
+
 def run_intake(executable, output, manifest):
     status, original, _ = native_intake(executable, output.parent, manifest)
     require(status == 0, "reviewed native intake rejected the synthetic batch")
@@ -80,7 +99,7 @@ def billing_gap(executable, output, manifest, complete):
     revision = next((row for row in stream.get("revisions", []) if row.get("sequence") == sequence), {})
     require("paidExport" in revision, "the synthetic Microcks holdout needs its original paid export")
     del revision["paidExport"]
-    variant = json_bytes(manifest)
+    variant = json_bytes(manifest, sort_keys=False)
     result_bytes = run_intake(executable, output, variant)
     result = intake_result(result_bytes)
 
@@ -108,12 +127,14 @@ def main():
         microcks, microcks_reviews = producer_input(args.microcks, MICROCKS)
         reviewed = {"revision": INTAKE_REVISION, "sha256": args.rv_sha256}
         executable = verify_executable(args.rv, reviewed)
+        verify_build_revision(executable)
         manifest = {
             "evidenceKind": "synthetic",
             "streams": [argus, microcks],
             "independentPairs": argus_reviews + microcks_reviews,
         }
-        encoded = json_bytes(manifest)
+        # Go applies case-insensitive field matches in input order.
+        encoded = json_bytes(manifest, sort_keys=False)
         result = run_intake(executable, args.out, encoded)
         repeated = run_intake(executable, args.out, encoded)
         require(result == repeated, "native intake produced different results on replay")

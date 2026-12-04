@@ -33,10 +33,10 @@ class SyntheticIntakeTest(unittest.TestCase):
         self.output = self.work / "rehearsal"
         self.pin = "sha256:" + hashlib.sha256(Path(RV).read_bytes()).hexdigest()
 
-    def rehearse(self):
+    def rehearse(self, executable=RV):
         return subprocess.run(
             [sys.executable, "-B", SCRIPT, "--argus", self.argus, "--microcks", self.microcks,
-             "--rv", RV, "--rv-sha256", self.pin, "--out", self.output],
+             "--rv", executable, "--rv-sha256", self.pin, "--out", self.output],
             capture_output=True, text=True, check=False,
         )
 
@@ -68,6 +68,24 @@ class SyntheticIntakeTest(unittest.TestCase):
                 for row in self.individual_intake(producer)["episodes"]]
         self.assertCountEqual(result["episodes"], rows)
         self.assertCountEqual([row["pair"] for row in result["episodes"] if row.get("archive")], [ARGUS, MICROCKS])
+
+    def test_preserves_native_archive_identity_for_case_aliases_and_number_tokens(self):
+        baseline, = self.individual_intake(self.microcks)["episodes"]
+        source = self.microcks.read_bytes()
+        original = b'"output": 1234567890.1234567890123456789'
+        self.assertIn(original, source)
+        aliased = original + b', "Output": {"note": "synthetic alternate delivery", "duration": 1.250e+00}'
+        self.microcks = self.work / "microcks-alias.json"
+        self.microcks.write_bytes(source.replace(original, aliased, 1))
+        standalone, = self.individual_intake(self.microcks)["episodes"]
+        self.assertNotEqual(standalone["archiveSHA256"], baseline["archiveSHA256"])
+
+        run = self.rehearse()
+
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertIn(b"1.250e+00", (self.output / "intake-input.json").read_bytes())
+        merged, = [row for row in self.read("intake-result.json")["episodes"] if row["pair"] == MICROCKS]
+        self.assertEqual(merged["archiveSHA256"], standalone["archiveSHA256"])
 
     def test_missing_microcks_billing_keeps_the_episode_and_reduces_the_holdout_census(self):
         run = self.rehearse()
@@ -144,6 +162,19 @@ class SyntheticIntakeTest(unittest.TestCase):
         run = self.rehearse()
         self.assertEqual(run.returncode, 1, run.stderr)
         self.assertIn("reviewed intake executable digest", run.stderr)
+        self.assertFalse(self.output.exists())
+
+    def test_refuses_a_non_reviewed_executable_with_a_matching_pin(self):
+        executable = self.work / "unreviewed-rv"
+        executable.write_text('#!/bin/sh\n: > "$0.ran"\n')
+        executable.chmod(0o700)
+        self.pin = "sha256:" + hashlib.sha256(executable.read_bytes()).hexdigest()
+
+        run = self.rehearse(executable)
+
+        self.assertEqual(run.returncode, 1, run.stderr)
+        self.assertIn("reviewed intake executable build metadata", run.stderr)
+        self.assertFalse(executable.with_suffix(".ran").exists())
         self.assertFalse(self.output.exists())
 
 
