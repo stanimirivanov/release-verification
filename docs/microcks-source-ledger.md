@@ -177,14 +177,54 @@ cursor, or invalid source record exits with status 1 and leaves the new output
 unpublished. The diagnostic names the first missing position and where it was
 detected.
 
-For a synthetic replay, add the retained `independenceReview`, `workflowReview`,
-`workflow` and `workerClass` to the index. Copy the independently prepared
-synthetic enrollment and control evidence into the bundle and add each
-`enrollment` under its matching revision `sequence`. Each eligible revision
-without an enrollment needs its specific `reason` in the index. Hash the final
-ledger and assembled index for the separate synthetic approval and use the
-offline verifier below. The synthetic ledger suite exercises this assembly and
-replay with the reviewed CLI.
+### Assemble a synthetic evidence bundle
+
+Keep the source export and independently prepared synthetic evidence in local
+storage. Build the [reviewed #61 CLI](#run-the-offline-verifier) and record its
+executable digest from your reviewed build. Set `SYNTHETIC_EVIDENCE_INPUT` to
+the attachment manifest and `EVIDENCE` to a new directory outside the source
+export, under an existing private parent.
+
+```sh
+umask 077
+scripts/assemble-microcks-evidence-bundle.py \
+  --source "$SOURCE_EXPORT" --input "$SYNTHETIC_EVIDENCE_INPUT" \
+  --rv "$RV" --out "$EVIDENCE"
+```
+
+The version 1 input manifest uses `evidenceKind: "synthetic"` and the fields
+below. Each attached file reference uses the path relative to the manifest's
+directory and the SHA-256 digest of the original bytes.
+
+| Field | Synthetic assembly input |
+| --- | --- |
+| `source` | `ledgerSHA256` and `evidenceIndexSHA256` of the exact `closed-ledger.json` and `evidence-index.json` from the source export. |
+| `reviewedIntake` | `revision` of the reviewed #61 CLI and `sha256` of the local executable. |
+| `independenceReview`, `workflowReview` | References to the separately prepared synthetic pair and workflow review records. |
+| `workflow`, `workerClass` | The workflow revision and worker class from the reviewed fixture evidence. A supplied paid export must match both. |
+| `revisions` | An array of attachments. Each entry has the source `sequence` and the original `event` digest plus one `enrollment` or `reason` field. Use the enrollment fields below. Use a reason if the original enrollment is unavailable and the source index has no reason. Omit attachments for policy exclusions and eligible rows with a retained gap reason. |
+
+When controls are unavailable, list the retained reports or use an empty
+`reports` array. Include `completion` only with the original matching completion
+record. Omit `paid` when billing evidence is unavailable. Use the native paid
+export field names exactly, including their capitalization. The native intake
+keeps the existing exclusions and cost gaps for incomplete episodes.
+
+Assembly preserves `closed-ledger.json` and the source records byte for byte.
+It retains the original index as `source-evidence-index.json`, with its
+digest in the final index's `sourceEvidenceIndex` reference. New references
+point to the original evidence bytes under `evidence-records/`, named by
+their hexadecimal digests. The final index keeps source order, source gap
+reasons, and policy exclusions. Identical inputs produce identical output
+bytes. The assembler reconciles source and enrollment evidence and checks
+report and paid export identity with the pinned intake CLI in a private
+staging directory. Invalid or conflicting attachments fail before publication.
+
+Have the synthetic fixture custodian record the closed ledger digest and the
+**final** `evidence-index.json` digest in the separate synthetic approval.
+The verifier requires synthetic approval for an index with `sourceEvidenceIndex`
+and checks the digest of the original source index. Source approval and live
+acceptance are handled under issue #62.
 
 ### Enrollment and final reports
 

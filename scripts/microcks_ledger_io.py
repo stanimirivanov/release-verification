@@ -183,7 +183,8 @@ def verify_revision_reviews(row, reviews, policy, observed, closed_at, label):
                     f"{label} lineage review does not match the known linked PRs")
 
 
-def publish_output(output, files):
+def publish_output(output, files, *, validate=None):
+    """Stage retained bytes, validate them if requested, and publish at an unused path."""
     # Linux renameat2 makes the finished directory visible atomically and refuses any existing destination.
     try:
         rename = ctypes.CDLL(None, use_errno=True).renameat2
@@ -198,5 +199,7 @@ def publish_output(output, files):
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as file:
                 file.write(data)
+        if validate is not None:
+            validate(Path(staging).resolve())
         require(rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(output), rename_noreplace) == 0,
                 "unable to publish the complete output to a new directory")
