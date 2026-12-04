@@ -87,6 +87,38 @@ func TestBenchmarkImportsPaidAttemptAndOverheadEvidence(t *testing.T) {
 	}
 }
 
+func TestBenchmarkSplitUsesImportedFullControlOverhead(t *testing.T) {
+	for _, missing := range []struct{ kind, field, value, split string }{
+		{"setup", "environment", "fixture-env", "excluded"},
+		{"selector", "selector", "full-control", "excluded"},
+		{"selector", "selector", "argus", "holdout"},
+	} {
+		t.Run(missing.value, func(t *testing.T) {
+			row := intakeFixture(t, intakePerfeng, intakeArgus, 1, 21, "prospective", true)
+			var original json.RawMessage
+			if err := runBenchmark(t, "archive", row["enrollment"], &original); err != nil {
+				t.Fatal(err)
+			}
+			export := row["paidExport"].(map[string]any)
+			export["records"] = slices.DeleteFunc(export["records"].([]map[string]any), func(record map[string]any) bool {
+				return record["kind"] == missing.kind && record[missing.field] == missing.value
+			})
+			input := map[string]any{"archive": original, "workflow": fixtureCostWorkflow, "workerClass": fixtureWorkerClass, "export": export}
+			var imported importedCosts
+			if err := runBenchmark(t, "import-costs", input, &imported); err != nil {
+				t.Fatal(err)
+			}
+			var split struct{ Groups []struct{ Split string } }
+			if err := runBenchmark(t, "split", map[string]any{"episodes": []json.RawMessage{imported.Archive}}, &split); err != nil {
+				t.Fatal(err)
+			}
+			if len(imported.Gaps) != 1 || len(split.Groups) != 1 || split.Groups[0].Split != missing.split {
+				t.Fatalf("import-costs then split with missing %s: got %+v and %v, want %s", missing.value, split.Groups, imported.Gaps, missing.split)
+			}
+		})
+	}
+}
+
 func TestBenchmarkImportsSharedOwnerReceiptForMeasuredZero(t *testing.T) {
 	_, input, records := costImportFixture(t)
 	for _, record := range records {

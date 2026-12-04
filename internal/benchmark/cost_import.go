@@ -57,24 +57,26 @@ func runCostImport(in io.Reader, out io.Writer) error {
 	if err := decode(in, &input); err != nil {
 		return err
 	}
-	episode, err := reviewArchive(input.Archive)
-	if err != nil {
-		return err
-	}
-	export := input.Export
-	if export.Episode != episode.ID || strings.TrimSpace(input.Workflow) == "" || export.Workflow != input.Workflow ||
-		strings.TrimSpace(input.WorkerClass) == "" || export.WorkerClass != input.WorkerClass {
-		return errors.New("paid export must match the archive episode and expected workflow and worker class")
-	}
-	digest, ok := strings.CutPrefix(export.Source, "sha256:")
-	if !ok || !sha256Text(digest) {
-		return errors.New("paid export source must be the sha256 digest of retained owner evidence")
-	}
-	result, err := importCosts(input.Archive, export)
+	result, err := reconcilePaidExport(input.Archive, input.Workflow, input.WorkerClass, input.Export)
 	if err != nil {
 		return err
 	}
 	return json.NewEncoder(out).Encode(result)
+}
+
+func reconcilePaidExport(a archive, workflow, workerClass string, export paidExport) (costImport, error) {
+	episode, err := reviewArchive(a)
+	if err != nil {
+		return costImport{}, err
+	}
+	if export.Episode != episode.ID || strings.TrimSpace(workflow) == "" || export.Workflow != workflow ||
+		strings.TrimSpace(workerClass) == "" || export.WorkerClass != workerClass {
+		return costImport{}, errors.New("paid export must match the archive episode and expected workflow and worker class")
+	}
+	if !evidenceDigest(export.Source) {
+		return costImport{}, errors.New("paid export source must be the sha256 digest of retained owner evidence")
+	}
+	return importCosts(a, export)
 }
 
 type costImport struct {
@@ -87,6 +89,9 @@ type costImport struct {
 const overheadObservationIndex = -1
 
 func importCosts(a archive, export paidExport) (costImport, error) {
+	if a.PaidOverhead != nil {
+		return costImport{}, errors.New("paid cost import requires an archive without paid overhead; use the original M2 archive")
+	}
 	result := costImport{
 		Costs: observedCosts{Episode: export.Episode, Source: export.Source, WorkerClass: export.WorkerClass,
 			Setup: map[string]*int64{}, Selectors: map[string]*int64{}},
@@ -164,7 +169,38 @@ func importCosts(a archive, export paidExport) (costImport, error) {
 	if _, _, err := tallyPaidControl(result.Archive, result.Costs, slices.Sorted(maps.Keys(result.Costs.Setup))); err != nil {
 		return costImport{}, err
 	}
+	if err := recordPaidOverhead(&result.Archive, result.Costs); err != nil {
+		return costImport{}, err
+	}
 	return result, nil
+}
+
+func recordPaidOverhead(a *archive, costs observedCosts) error {
+	if costs.Episode != episodeID(*a) || !evidenceDigest(costs.Source) || strings.TrimSpace(costs.WorkerClass) == "" {
+		return errors.New("paid overhead must match the archive episode and retained owner telemetry")
+	}
+	environments := make(map[string]bool)
+	for _, row := range a.Checks {
+		environments[row.Environment] = true
+		for _, attempt := range row.RunnerCosts {
+			if attempt.Source != costs.Source {
+				return errors.New("paid overhead and attempt charges must come from the same owner telemetry")
+			}
+		}
+	}
+	setup, err := paidCostGaps("setup", slices.Sorted(maps.Keys(environments)), costs.Setup)
+	if err != nil {
+		return err
+	}
+	if _, err := paidCostGaps("selector", append(slices.Clone(armNames), controlArm), costs.Selectors); err != nil {
+		return err
+	}
+	fullControlGap := len(setup) != 0 || costs.Selectors[controlArm] == nil
+	if fullControlGap {
+		a.Exclusions = append(a.Exclusions, "paid setup or full-control overhead incomplete")
+		a.PaidOverhead = &costs
+	}
+	return nil
 }
 
 func matchPaidRecords(records []paidRecord, observationIndexByComponent map[component]int) (map[component]paidRecord, error) {

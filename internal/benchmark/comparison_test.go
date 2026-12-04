@@ -196,6 +196,38 @@ func TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls(t *testin
 	if err := runBenchmark(t, "freeze", input, &baseline); err != nil {
 		t.Fatal(err)
 	}
+	for _, completedAt := range []string{"2026-01-05T00:00:00Z", "2026-01-05T12:00:00Z"} {
+		t.Run("late calibration "+completedAt, func(t *testing.T) {
+			var late map[string]any
+			if err := json.Unmarshal(archives[3], &late); err != nil {
+				t.Fatal(err)
+			}
+			late["completedAt"] = completedAt
+			lateArchive, err := json.Marshal(late)
+			if err != nil {
+				t.Fatal(err)
+			}
+			lateArchives := slices.Clone(archives)
+			lateArchives[3] = lateArchive
+			lateInput := maps.Clone(input)
+			lateInput["archives"] = lateArchives[:4]
+			var sealed, unsealed, frozen json.RawMessage
+			if err := runBenchmark(t, "split", map[string]any{"episodes": lateArchives, "sealHoldout": true}, &sealed); err != nil {
+				t.Fatal(err)
+			}
+			lateInput["split"] = sealed
+			if err := runBenchmark(t, "freeze", lateInput, &frozen); err == nil || !strings.Contains(err.Error(), "must complete before the earliest holdout enrollment") {
+				t.Fatalf("sealed holdout used calibration from %s: %v", completedAt, err)
+			}
+			if err := runBenchmark(t, "split", map[string]any{"episodes": lateArchives}, &unsealed); err != nil {
+				t.Fatal(err)
+			}
+			lateInput["split"] = unsealed
+			if err := runBenchmark(t, "freeze", lateInput, &frozen); err != nil {
+				t.Fatalf("legacy unsealed split was rejected: %v", err)
+			}
+		})
+	}
 	var freeze struct {
 		Cohorts []struct {
 			Cohort     string
