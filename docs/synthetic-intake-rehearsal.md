@@ -43,6 +43,10 @@ cmp "$OUTPUT/intake-result.json" "$OUTPUT/intake-rerun.json"
 RV_INTAKE_CLI="$RV" python3 -B scripts/test_synthetic_intake.py
 ```
 
+The conformance workflow runs all six rehearsal tests in a dedicated step
+using the same reviewed executable as the synthetic Microcks ledger tests.
+The step fails if any test is skipped or the reviewed executable is invalid.
+
 The rehearsal publishes the combined `intake-input.json` and both byte-identical
 native results together at the new output path. Each stream retains its closed
 ledger bytes, source digest, and revision references. The combined batch also

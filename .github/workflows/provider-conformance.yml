@@ -43,6 +43,11 @@ jobs:
         env:
           RV_INTAKE_CLI: ${{ runner.temp }}/rv-reviewed-intake
         run: python3 -B scripts/test_microcks_source_ledger.py
+      - name: Run every synthetic two-pair intake rehearsal test
+        working-directory: release-verification
+        env:
+          RV_INTAKE_CLI: ${{ runner.temp }}/rv-reviewed-intake
+        run: python3 -B scripts/test_synthetic_intake.py
 
   verify:
     runs-on: ubuntu-24.04
