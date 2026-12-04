@@ -2,6 +2,8 @@
 
 Run intake for Perfeng Control Plane → Argus and Microcks → Release Verification in the restricted evidence store. The provider and consumer owners retain their own CI, build, registration, and billing records. Release Verification reconciles the paired controls and freezes the comparison. The existing CI selection and required checks remain authoritative.
 
+Use the [offline two-pair rehearsal](synthetic-intake-rehearsal.md) to verify the producer handoff with synthetic evidence.
+
 ## Close and review the revision ledgers
 
 For each pair, start from an owner-approved cursor in the provider's original PR and build event history. Retain the source export and define the last included event before inspecting controls. Keep every distinct revision in chronological order through that boundary, including events excluded by the applicable CI policy. Continue from the saved cursor for the next collection window. For a cumulative census, retain the earlier rows and extend the same ledger. Record empty windows so an operator can distinguish an observed stream from an absent stream.
