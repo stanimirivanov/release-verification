@@ -10,6 +10,7 @@ import unittest
 
 
 SCRIPT = Path(__file__).with_name("verify-microcks-source-ledger.py")
+ADAPTER = Path(__file__).with_name("export-microcks-source-ledger.py")
 PAIR = "microcks/microcks → stanimirivanov/release-verification"
 RV = os.environ.get("RV_INTAKE_CLI")
 INTAKE_REVISION = "bd935720da45b050b95dcba8216e3dc2980edfde"
@@ -133,7 +134,7 @@ class EvidenceBundle:
 
     def verify(self, executable):
         return subprocess.run(
-            [sys.executable, SCRIPT, "--evidence", self.root, "--approval", self.owner,
+            [sys.executable, "-B", SCRIPT, "--evidence", self.root, "--approval", self.owner,
              "--rv", executable, "--out", self.output],
             capture_output=True, text=True, check=False,
         )
@@ -145,6 +146,224 @@ class MicrocksSourceLedgerTest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.work = Path(work.name)
         self.bundle = EvidenceBundle(self.work)
+
+    def export_source(self, manifest, output):
+        source = self.bundle.root / "source-input.json"
+        write_json(source, manifest)
+        return subprocess.run(
+            [sys.executable, "-B", ADAPTER, "--input", source, "--out", output],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_source_export_reports_the_missing_position_between_deliveries(self):
+        bundle = self.bundle
+        first = bundle.record("original-41.json", {"position": 41, "cursor": "delivery-41"})
+        last = bundle.record("original-43.json", {"position": 43, "cursor": "delivery-43"})
+        manifest = {
+            "version": 1,
+            "evidenceKind": "synthetic",
+            "openingCursor": bundle.record("open-window.json", {
+                "position": 40, "after": 0, "cursor": "delivery-40",
+            }),
+            "closingCursor": bundle.record("close-window.json", {
+                "position": 43, "through": 2, "cursor": "delivery-43", "event": last["sha256"],
+                "closedAt": "2026-01-01T12:00:00Z",
+            }),
+            "ciPolicy": bundle.index["ciPolicy"],
+            "events": [{"event": first}, {"event": last}],
+        }
+
+        result = self.export_source(manifest, bundle.output)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("missing source position 42 before position 43", result.stderr)
+        self.assertFalse(bundle.output.exists())
+
+    def single_revision_source_input(self):
+        bundle = self.bundle
+        original, _ = bundle.events[0]
+        event = bundle.record("delivery-1.json", {**original, "position": 1})
+        bundle.ledger["revisions"][0]["event"] = event["sha256"]
+        bundle.review_revision(1)
+        reviewed = bundle.index["revisions"][0]
+        entry = {
+            "event": event,
+            "mode": "historical",
+            "eligibilityDecision": reviewed["eligibilityDecision"],
+            "lineageReview": reviewed["lineageReview"],
+        }
+        return {
+            "version": 1,
+            "evidenceKind": "synthetic",
+            "openingCursor": bundle.record("open-window.json", {"position": 0, "after": 0, "cursor": None}),
+            "closingCursor": bundle.record("close-window.json", {
+                "position": 1, "through": 1, "cursor": original["cursor"], "event": event["sha256"],
+                "closedAt": "2026-01-01T12:00:00Z",
+            }),
+            "ciPolicy": bundle.index["ciPolicy"],
+            "events": [entry],
+        }
+
+    def test_source_export_requires_an_enrollment_gap_without_a_build_receipt(self):
+        manifest = self.single_revision_source_input()
+        output = self.bundle.output
+
+        result = self.export_source(manifest, output)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("source position 1 requires unavailableEnrollmentReason without a build receipt", result.stderr)
+        self.assertFalse(output.exists())
+
+        manifest["events"][0]["unavailableEnrollmentReason"] = "original paired build receipt unavailable"
+        result = self.export_source(manifest, output)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        index = json.loads((output / "evidence-index.json").read_bytes())
+        self.assertEqual(index["revisions"][0]["reason"], "original paired build receipt unavailable")
+
+    def test_source_export_rejects_lineage_links_outside_native_intake(self):
+        bundle = self.bundle
+        invalid_links = (
+            {"provider": "microcks/microcks", "number": 99, "relationship": "backport"},
+            {"provider": "microcks/invalid repo", "number": 99},
+        )
+        for case, link in enumerate(invalid_links):
+            with self.subTest(link=link):
+                output = self.work / f"invalid-lineage-{case}"
+                bundle.ledger["revisions"][0]["linkedPullRequests"] = [link]
+                manifest = self.single_revision_source_input()
+                manifest["events"][0]["unavailableEnrollmentReason"] = "original paired build receipt unavailable"
+
+                result = self.export_source(manifest, output)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("source position 1 requires links with only an owner/repo provider and number", result.stderr)
+                self.assertFalse(output.exists())
+
+    @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
+    def test_exported_synthetic_source_combines_with_controls_and_replays_in_order(self):
+        complete = self.complete_fixture()
+        bundle = self.bundle
+        enrolled = bundle.index["revisions"][0]
+        build = enrolled["buildReceipt"]
+        retry_build = json.loads((bundle.root / build["path"]).read_bytes())
+        retry_build["attempt"] = "retry-2"
+        retry = bundle.record("retry-receipt.json", retry_build)
+        changed = bundle.record("changed-receipt.json", {
+            "baseline": {"side": "baseline", "revision": "4" * 40, "ociManifest": "sha256:" + "5" * 64},
+            "candidate": {"side": "candidate", "revision": "2" * 40, "ociManifest": "sha256:" + "6" * 64},
+        })
+        exclusion = "target branch outside the reviewed policy"
+        unavailable = "original frozen enrollment unavailable"
+        links = [{"provider": "microcks/microcks", "number": 99}]
+        policy = bundle.index["ciPolicy"]
+        deliveries = [
+            (41, 101, "b" * 40, "a" * 40, "10:00:00", build),
+            (42, 101, "4" * 40, "2" * 40, "10:02:00.012300000", changed),
+            (43, 104, "b" * 40, "3" * 40, "10:03:00", None),
+            (44, 101, "b" * 40, "a" * 40, "10:04:00", retry),
+        ]
+        events = []
+        for position, number, base, head, clock, receipt in deliveries:
+            observed = f"2026-01-01T{clock}Z"
+            original = bundle.record(f"delivery-{position}.json", {
+                "position": position, "cursor": f"delivery-{position}", "number": number,
+                "base": {"sha": base}, "head": {"sha": head}, "observedAt": observed,
+            })
+            item = {"event": original}
+            if receipt:
+                item["buildReceipt"] = receipt
+            if position != 44:
+                coordinate = {
+                    "provider": "microcks/microcks", "sequence": position - 40,
+                    "pullRequest": {"number": number, "head": head}, "base": base,
+                    "event": original["sha256"], "reviewedAt": observed,
+                }
+                item.update({
+                    "mode": "historical",
+                    "eligibilityDecision": bundle.record(f"eligibility-{position}.json", {
+                        **coordinate, "ciPolicy": policy["sha256"],
+                        **({"eligibility": "excluded", "reason": exclusion} if position == 43
+                           else {"eligibility": "eligible"}),
+                    }),
+                    "lineageReview": bundle.record(f"lineage-{position}.json", {
+                        **coordinate, "linkedPullRequests": links if position == 41 else [],
+                    }),
+                })
+            if position == 42:
+                item["unavailableEnrollmentReason"] = unavailable
+            events.append(item)
+        other_reason = "build status does not identify a paired build"
+        events.append({"otherReason": other_reason, "event": bundle.record("delivery-45.json", {
+            "position": 45, "cursor": "delivery-45", "observedAt": "2026-01-01T10:05:00Z",
+            "state": "queued",
+        })})
+        manifest = {
+            "version": 1,
+            "evidenceKind": "synthetic",
+            "openingCursor": bundle.record("open-window.json", {
+                "position": 40, "after": 0, "cursor": "delivery-40",
+            }),
+            "closingCursor": bundle.record("close-window.json", {
+                "position": 45, "through": 3, "cursor": "delivery-45",
+                "event": events[-1]["event"]["sha256"], "closedAt": "2026-01-01T12:00:00Z",
+            }),
+            "ciPolicy": policy,
+            "events": events,
+        }
+        source_output, repeated = self.work / "exported", self.work / "repeated"
+        for destination in (source_output, repeated):
+            exported = self.export_source(manifest, destination)
+            self.assertEqual(exported.returncode, 0, exported.stderr)
+        self.assertEqual(
+            {path.relative_to(source_output): path.read_bytes() for path in source_output.rglob("*") if path.is_file()},
+            {path.relative_to(repeated): path.read_bytes() for path in repeated.rglob("*") if path.is_file()},
+        )
+
+        ledger = json.loads((source_output / "closed-ledger.json").read_bytes())
+        index = json.loads((source_output / "evidence-index.json").read_bytes())
+        export = json.loads((source_output / index["sourceExport"]["path"]).read_bytes())
+        self.assertEqual((export["after"], export["through"]), ("delivery-40", "delivery-45"))
+        self.assertEqual(export["events"], [item["event"]["sha256"] for item in events])
+        self.assertEqual([(item["kind"], item.get("sequence")) for item in index["sourceEvents"]],
+                         [("revision", 1), ("revision", 2), ("revision", 3), ("retry", 1), ("other", None)])
+        self.assertEqual(index["closingEvent"], index["sourceEvents"][-1]["event"])
+        self.assertEqual(index["sourceEvents"][-1]["reason"], other_reason)
+        self.assertEqual(index["sourceEvents"][-2]["buildReceipt"]["sha256"], retry["sha256"])
+        for original, indexed in zip(events, index["sourceEvents"]):
+            self.assertEqual((source_output / indexed["event"]["path"]).read_bytes(),
+                             (bundle.root / original["event"]["path"]).read_bytes())
+        self.assertEqual([(row["pullRequest"]["number"], row["base"], row["pullRequest"]["head"])
+                          for row in ledger["revisions"]],
+                         [(101, "b" * 40, "a" * 40), (101, "4" * 40, "2" * 40), (104, "b" * 40, "3" * 40)])
+        self.assertEqual(ledger["revisions"][1]["observedAt"], "2026-01-01T10:02:00.012300000Z")
+        self.assertEqual(ledger["revisions"][1]["buildReceipt"], changed["sha256"])
+        self.assertEqual(ledger["revisions"][2]["reason"], exclusion)
+
+        # Add the independently prepared fixture evidence and approve the final assembled bytes.
+        index.update({key: bundle.index[key] for key in ("independenceReview", "workflowReview", "workflow", "workerClass")})
+        index["revisions"][0]["enrollment"] = enrolled["enrollment"]
+        for path in bundle.root.iterdir():
+            target = source_output / path.name
+            if not target.exists():
+                target.write_bytes(path.read_bytes())
+        write_json(source_output / "evidence-index.json", index)
+        approval = json.loads(bundle.owner.read_bytes())
+        approval["ledgerSHA256"] = digest((source_output / "closed-ledger.json").read_bytes())
+        approval["evidenceIndexSHA256"] = digest((source_output / "evidence-index.json").read_bytes())
+        write_json(bundle.owner, approval)
+        bundle.root = source_output
+        result = bundle.verify(RV)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        proof = json.loads((bundle.output / "verification.json").read_bytes())
+        self.assertTrue(proof["reproduced"])
+        self.assertTrue(proof["completeNaturalArchive"])
+        output = json.loads((bundle.output / "intake-result.json").read_bytes())
+        episode, missing, excluded = output["episodes"]
+        self.assertEqual(episode["id"], complete["episode"])
+        self.assertEqual(missing["exclusions"], [unavailable])
+        self.assertEqual(excluded["exclusions"], [exclusion])
 
     def test_altered_ledger_is_rejected_against_independently_retained_digest(self):
         self.bundle.ledger["revisions"][0]["pullRequest"]["number"] = 102
@@ -205,10 +424,11 @@ def fail_proof_write(self, mode="r", *args, **kwargs):
     return original(self, mode, *args, **kwargs)
 pathlib.Path.open = fail_proof_write
 sys.argv = sys.argv[1:]
+sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
         result = subprocess.run(
-            [sys.executable, "-c", inject_write_failure, SCRIPT, "--evidence", self.bundle.root,
+            [sys.executable, "-B", "-c", inject_write_failure, SCRIPT, "--evidence", self.bundle.root,
              "--approval", self.bundle.owner, "--rv", RV, "--out", self.bundle.output],
             capture_output=True, text=True, check=False,
         )
@@ -228,10 +448,11 @@ def claim_destination(self, mode="r", *args, **kwargs):
     return original(self, mode, *args, **kwargs)
 pathlib.Path.open = claim_destination
 sys.argv = sys.argv[1:]
+sys.path.insert(0, str(pathlib.Path(sys.argv[0]).parent))
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
         result = subprocess.run(
-            [sys.executable, "-c", inject_competing_directory, SCRIPT, "--evidence", self.bundle.root,
+            [sys.executable, "-B", "-c", inject_competing_directory, SCRIPT, "--evidence", self.bundle.root,
              "--approval", self.bundle.owner, "--rv", RV, "--out", self.bundle.output],
             capture_output=True, text=True, check=False,
         )

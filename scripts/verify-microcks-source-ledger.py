@@ -1,119 +1,34 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -B
 """Verify restricted Microcks custody inputs and replay the reviewed native intake."""
 
 import argparse
 import base64
-import ctypes
-from datetime import datetime
-from decimal import Decimal
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import resource
 import subprocess
 import sys
 import tempfile
 
+from microcks_ledger_io import (
+    CONSUMER, DIGEST, PROVIDER, VerificationError, build_identity, check_coordinates,
+    cursor_token, digest, document, evidence_document, instant, paired_images,
+    provider_revision, publish_output, read_file, reference, require, text,
+    verify_revision_reviews,
+)
 
-PROVIDER = "microcks/microcks"
-CONSUMER = "stanimirivanov/release-verification"
+
 PAIR = f"{PROVIDER} → {CONSUMER}"
-DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-REVISION = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 INTAKE_REVISION = "bd935720da45b050b95dcba8216e3dc2980edfde"
 MAX_INTAKE_OUTPUT = 128 * 1024 * 1024
 INTAKE_TIMEOUT = 120
 FROZEN_FIELDS = {"pullRequest", "base", "baselineSHA256", "candidateSHA256", "snapshot", "lineage", "eligible"}
 
 
-class VerificationError(Exception):
-    pass
-
-
-class NumberToken(tuple):
-    """Distinguish JSON numbers from booleans and preserve the original numeric spelling."""
-
-    def __new__(cls, token):
-        return super().__new__(cls, (token,))
-
-
 class OriginalJSON(bytes):
     """JSON validated for framing while retaining original report number tokens."""
-
-
-def require(condition, message):
-    if not condition:
-        raise VerificationError(message)
-
-
-def digest(data):
-    return "sha256:" + hashlib.sha256(data).hexdigest()
-
-
-def read_file(path, label):
-    try:
-        require(path.is_file(), f"{label} must be a regular file")
-        return path.read_bytes()
-    except OSError:
-        raise VerificationError(f"{label} is unavailable") from None
-
-
-def unique_object(entries):
-    value = {}
-    for key, item in entries:
-        require(key not in value, "duplicate JSON key")
-        value[key] = item
-    return value
-
-
-def invalid_constant(_):
-    raise VerificationError("nonfinite JSON value")
-
-
-def document(data, label, *, number_tokens=False):
-    try:
-        value = json.loads(data, object_pairs_hook=unique_object, parse_float=NumberToken if number_tokens else Decimal,
-                           parse_int=NumberToken if number_tokens else int, parse_constant=invalid_constant)
-    except (ValueError, VerificationError):
-        raise VerificationError(f"{label} must contain one unambiguous JSON object") from None
-    require(isinstance(value, dict), f"{label} must contain one JSON object")
-    return value
-
-
-def bound_bytes(path, expected, label):
-    data = read_file(path, label)
-    require(isinstance(expected, str) and DIGEST.fullmatch(expected) and digest(data) == expected,
-            f"{label} digest does not match the retained reference")
-    return data
-
-
-def instant(value, label):
-    match = isinstance(value, str) and re.fullmatch(
-        r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.([0-9]{1,9}))?"
-        r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", value
-    )
-    require(match, f"{label} must be an RFC 3339 timestamp")
-    seconds, fraction, zone = match.groups()
-    try:
-        return (datetime.fromisoformat(seconds + zone.replace("Z", "+00:00")), (fraction or "").ljust(9, "0"))
-    except ValueError:
-        raise VerificationError(f"{label} is invalid") from None
-
-
-def text(value):
-    return isinstance(value, str) and bool(value.strip())
-
-
-def reference(root, entry, label):
-    require(isinstance(entry, dict) and set(entry) == {"path", "sha256"} and text(entry["path"]),
-            f"{label} requires a restricted path and SHA-256 reference")
-    path = Path(entry["path"])
-    target = (root / path).resolve()
-    require(not path.is_absolute() and ".." not in path.parts and target.is_relative_to(root),
-            f"{label} must resolve within the restricted evidence directory")
-    return bound_bytes(target, entry["sha256"], label)
 
 
 def load_custody(args):
@@ -138,46 +53,6 @@ def sequence_span(record):
     require(type(start) is int and type(end) is int and 1 <= start <= end + 1,
             "source window requires consecutive sequence bounds")
     return start, end
-
-
-def check_coordinates(row, details, previous, closed_at):
-    sequence = row["sequence"]
-    label = f"sequence {sequence}"
-    pr, base = row.get("pullRequest"), row.get("base")
-    require(isinstance(pr, dict) and set(pr) <= {"number", "head", "capability"}
-            and type(pr.get("number")) is int and pr["number"] > 0
-            and ("capability" not in pr or isinstance(pr["capability"], str)
-                 and (not pr["capability"] or re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", pr["capability"])))
-            and all(isinstance(value, str) and REVISION.fullmatch(value) for value in (pr.get("head"), base)),
-            f"{label} requires an exact PR head and base")
-    observed = instant(row.get("observedAt"), f"{label} observation time")
-    require((previous is None or previous <= observed) and observed <= closed_at,
-            f"{label} is outside the consecutive observation order or follows closure")
-    require(row.get("mode") in ("historical", "prospective")
-            and row.get("eligibility") in ("eligible", "excluded")
-            and row["eligibility"] == details.get("eligibility"),
-            f"{label} requires a matching reviewed policy decision")
-    links = row.get("linkedPullRequests", [])
-    require(isinstance(links, list) and links == details.get("linkedPullRequests")
-            and all(isinstance(link, dict) and text(link.get("provider"))
-                    and type(link.get("number")) is int and link["number"] > 0 for link in links),
-            f"{label} requires matching reviewed lineage")
-    if row["eligibility"] == "excluded":
-        require(text(row.get("reason")) and row["reason"] == details.get("reason"),
-                f"{label} requires the original policy exclusion reason")
-    else:
-        require(not row.get("reason"), f"{label} closed ledger cannot record a reason for reviewed eligibility")
-    return observed
-
-
-def evidence_document(root, evidence, field, label):
-    label = f"{label} {field}"
-    return document(reference(root, evidence.get(field), label), label)
-
-
-def provider_revision(status, side):
-    value = status.get(side)
-    return value.get("sha") if isinstance(value, dict) else value
 
 
 def matches_provider_revision(original, row):
@@ -213,22 +88,10 @@ def source_field(value, mapping, field, default):
     return field_at(value, mapping.get(field, [default]), f"source export {field}")
 
 
-def cursor_token(value):
-    return text(value) or type(value) is int and value >= 0
-
-
-def paired_images(root, entry, row, label):
-    if entry is None:
+def read_paired_images(root, evidence, row, label):
+    if evidence.get("buildReceipt") is None:
         return None
-    builds = document(reference(root, entry, f"{label} buildReceipt"), f"{label} buildReceipt")
-    images = []
-    for side, expected in (("baseline", row["base"]), ("candidate", row["pullRequest"]["head"])):
-        build = builds.get(side)
-        require(isinstance(build, dict) and build.get("side") == side and build.get("revision") == expected
-                and isinstance(build.get("ociManifest"), str) and DIGEST.fullmatch(build["ociManifest"]),
-                f"{label} build receipt does not identify the exact pair and images")
-        images.append(build["ociManifest"])
-    return tuple(images)
+    return paired_images(evidence_document(root, evidence, "buildReceipt", label), row, label)
 
 
 def verify_source_window(root, index, first, through, revisions, closed_at):
@@ -286,15 +149,15 @@ def verify_source_window(root, index, first, through, revisions, closed_at):
                     and instant(row.get("observedAt"), f"sequence {sequence} observation time") == at
                     and "buildReceipt" not in entry,
                     "source export revision order, time or event does not match the closed ledger")
-            images = paired_images(root, details.get("buildReceipt"), row, f"sequence {sequence}")
-            key = (row["pullRequest"]["number"], row["base"], row["pullRequest"]["head"], images)
+            images = read_paired_images(root, details, row, f"sequence {sequence}")
+            key = build_identity(row, images)
             require(key not in seen_pairs, "the same source revision and build pair must remain one ledger row")
             seen_pairs.add(key)
             pairs[sequence] = images
             ordinal += 1
         else:
             require(sequence < ordinal and pairs[sequence] is not None
-                    and paired_images(root, entry.get("buildReceipt"), row, "source retry") == pairs[sequence],
+                    and read_paired_images(root, entry, row, "source retry") == pairs[sequence],
                     "source retry must preserve an earlier materialized build pair")
     require(ordinal == through + 1, "source export omits a closed ledger revision")
     if entries:
@@ -306,24 +169,6 @@ def verify_source_window(root, index, first, through, revisions, closed_at):
     else:
         require(index.get("closingEvent") is None and closing.get("event") is None
                 and closing["cursor"] == opening["cursor"], "empty source export requires matching cursors")
-
-
-def verify_revision_reviews(root, row, details, policy, observed, closed_at, label):
-    coordinates = {key: row[key] for key in ("sequence", "pullRequest", "base", "event")}
-    coordinates["provider"] = PROVIDER
-    for field, name in (("eligibilityDecision", "eligibility decision"), ("lineageReview", "lineage review")):
-        reviewed = evidence_document(root, details, field, label)
-        require(type(reviewed.get("sequence")) is int and all(reviewed.get(key) == value for key, value in coordinates.items()),
-                f"{label} {name} does not match the exact source revision")
-        dated = instant(reviewed.get("reviewedAt"), f"{label} {name} time")
-        require(observed <= dated <= closed_at, f"{label} {name} falls outside source observation and closure")
-        if field == "eligibilityDecision":
-            require(reviewed.get("ciPolicy") == policy and reviewed.get("eligibility") == row["eligibility"]
-                    and reviewed.get("reason") == row.get("reason"),
-                    f"{label} eligibility decision does not match the retained policy and decision")
-        else:
-            require(reviewed.get("linkedPullRequests") == row.get("linkedPullRequests", []),
-                    f"{label} lineage review does not match the known linked PRs")
 
 
 def verify_premerge(root, row, retained, enrolled_at, closed_at, label):
@@ -538,7 +383,9 @@ def build_manifest(root, approval, closed_at, ledger_bytes, index_bytes):
             reference(root, details.get("buildReceipt"), f"{label} buildReceipt")
             require(row.get("buildReceipt") == details["buildReceipt"]["sha256"],
                     f"{label} build receipt does not match the closed ledger")
-        verify_revision_reviews(root, row, details, ledger["ciPolicy"], observed, closed_at, label)
+        reviews = ((field, evidence_document(root, details, field, label))
+                   for field in ("eligibilityDecision", "lineageReview"))
+        verify_revision_reviews(row, reviews, ledger["ciPolicy"], observed, closed_at, label)
     verify_source_window(root, index, first, through, revision_evidence, closed_at)
     for row, details in revision_evidence:
         label = f"sequence {row['sequence']}"
@@ -618,22 +465,6 @@ def native_intake(executable, output_parent, data):
         errors.seek(0)
         return process.returncode, output.read(), errors.read()
 
-
-def publish_output(output, files):
-    # Linux renameat2 makes the finished directory visible atomically and refuses any existing destination.
-    try:
-        rename = ctypes.CDLL(None, use_errno=True).renameat2
-    except AttributeError:
-        raise VerificationError("output publication requires Linux renameat2") from None
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    at_fdcwd, rename_noreplace = -100, 1
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".microcks-intake-") as staging:
-        for name, data in files:
-            with (Path(staging) / name).open("xb") as file:
-                file.write(data)
-        require(rename(at_fdcwd, os.fsencode(staging), at_fdcwd, os.fsencode(output), rename_noreplace) == 0,
-                "unable to publish the complete output to a new directory")
 
 def replay(args, executable, approval, manifest, ledger_bytes):
     encoded = json_bytes(manifest)
