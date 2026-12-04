@@ -179,6 +179,67 @@ class MicrocksSourceLedgerTest(unittest.TestCase):
         self.assertIn("missing source position 42 before position 43", result.stderr)
         self.assertFalse(bundle.output.exists())
 
+    def single_revision_source_input(self):
+        bundle = self.bundle
+        original, _ = bundle.events[0]
+        event = bundle.record("delivery-1.json", {**original, "position": 1})
+        bundle.ledger["revisions"][0]["event"] = event["sha256"]
+        bundle.review_revision(1)
+        reviewed = bundle.index["revisions"][0]
+        entry = {
+            "event": event,
+            "mode": "historical",
+            "eligibilityDecision": reviewed["eligibilityDecision"],
+            "lineageReview": reviewed["lineageReview"],
+        }
+        return {
+            "version": 1,
+            "evidenceKind": "synthetic",
+            "openingCursor": bundle.record("open-window.json", {"position": 0, "after": 0, "cursor": None}),
+            "closingCursor": bundle.record("close-window.json", {
+                "position": 1, "through": 1, "cursor": original["cursor"], "event": event["sha256"],
+                "closedAt": "2026-01-01T12:00:00Z",
+            }),
+            "ciPolicy": bundle.index["ciPolicy"],
+            "events": [entry],
+        }
+
+    def test_source_export_requires_an_enrollment_gap_without_a_build_receipt(self):
+        manifest = self.single_revision_source_input()
+        output = self.bundle.output
+
+        result = self.export_source(manifest, output)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("source position 1 requires unavailableEnrollmentReason without a build receipt", result.stderr)
+        self.assertFalse(output.exists())
+
+        manifest["events"][0]["unavailableEnrollmentReason"] = "original paired build receipt unavailable"
+        result = self.export_source(manifest, output)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        index = json.loads((output / "evidence-index.json").read_bytes())
+        self.assertEqual(index["revisions"][0]["reason"], "original paired build receipt unavailable")
+
+    def test_source_export_rejects_lineage_links_outside_native_intake(self):
+        bundle = self.bundle
+        invalid_links = (
+            {"provider": "microcks/microcks", "number": 99, "relationship": "backport"},
+            {"provider": "microcks/invalid repo", "number": 99},
+        )
+        for case, link in enumerate(invalid_links):
+            with self.subTest(link=link):
+                output = self.work / f"invalid-lineage-{case}"
+                bundle.ledger["revisions"][0]["linkedPullRequests"] = [link]
+                manifest = self.single_revision_source_input()
+                manifest["events"][0]["unavailableEnrollmentReason"] = "original paired build receipt unavailable"
+
+                result = self.export_source(manifest, output)
+
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("source position 1 requires links with only an owner/repo provider and number", result.stderr)
+                self.assertFalse(output.exists())
+
     @unittest.skipUnless(RV, "set RV_INTAKE_CLI to the binary built from reviewed draft PR #61")
     def test_exported_synthetic_source_combines_with_controls_and_replays_in_order(self):
         complete = self.complete_fixture()

@@ -147,10 +147,8 @@ def cursor_token(value):
     return text(value) or type(value) is int and value >= 0
 
 
-def paired_images(root, entry, row, label):
-    if entry is None:
-        return None
-    builds = document(reference(root, entry, f"{label} buildReceipt"), f"{label} buildReceipt")
+def paired_images(builds, row, label):
+    """Validate the decoded receipt against the revision and return its two image digests."""
     images = []
     for side, expected in (("baseline", row["base"]), ("candidate", row["pullRequest"]["head"])):
         build = builds.get(side)
@@ -161,11 +159,17 @@ def paired_images(root, entry, row, label):
     return tuple(images)
 
 
-def verify_revision_reviews(root, row, details, policy, observed, closed_at, label):
+def build_identity(row, images):
+    """Identify a distinct PR build pair, independently of its delivery and receipt."""
+    return row["pullRequest"]["number"], row["base"], row["pullRequest"]["head"], images
+
+
+def verify_revision_reviews(row, reviews, policy, observed, closed_at, label):
+    """Bind decoded eligibility and lineage reviews to the exact source revision."""
     coordinates = {key: row[key] for key in ("sequence", "pullRequest", "base", "event")}
     coordinates["provider"] = PROVIDER
-    for field, name in (("eligibilityDecision", "eligibility decision"), ("lineageReview", "lineage review")):
-        reviewed = evidence_document(root, details, field, label)
+    for field, reviewed in reviews:
+        name = {"eligibilityDecision": "eligibility decision", "lineageReview": "lineage review"}[field]
         require(type(reviewed.get("sequence")) is int and all(reviewed.get(key) == value for key, value in coordinates.items()),
                 f"{label} {name} does not match the exact source revision")
         dated = instant(reviewed.get("reviewedAt"), f"{label} {name} time")

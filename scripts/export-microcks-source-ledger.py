@@ -1,17 +1,21 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -B
 """Export an offline, bounded window of synthetic Microcks source records."""
 
 import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 from microcks_ledger_io import (
-    CONSUMER, PROVIDER, VerificationError, check_coordinates, cursor_token, digest,
-    document, instant, paired_images, provider_revision, publish_output, read_file,
+    CONSUMER, PROVIDER, VerificationError, build_identity, check_coordinates, cursor_token,
+    digest, document, instant, paired_images, provider_revision, publish_output, read_file,
     reference, require, require_revision_coordinates, text, verify_revision_reviews,
 )
+
+
+REPOSITORY = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*")
 
 
 class SourceFiles:
@@ -60,7 +64,7 @@ def ordered_events(files, manifest, opening, closing):
     return events
 
 
-def revision(files, entry, coordinates, retained, sequence, policy, closed_at, label):
+def revision(files, entry, coordinates, retained, pair, sequence, policy, closed_at, label):
     decision_ref, decision = files.retain_json(entry.get("eligibilityDecision"), f"{label} eligibility decision")
     lineage_ref, lineage = files.retain_json(entry.get("lineageReview"), f"{label} lineage review")
     row = {
@@ -73,14 +77,21 @@ def revision(files, entry, coordinates, retained, sequence, policy, closed_at, l
     }
     if row["eligibility"] == "excluded":
         row["reason"] = indexed["reason"] = decision.get("reason")
+    if row["eligibility"] == "eligible" and pair is None:
+        require("unavailableEnrollmentReason" in entry,
+                f"{label} requires unavailableEnrollmentReason without a build receipt")
     if "unavailableEnrollmentReason" in entry:
         reason = entry["unavailableEnrollmentReason"]
         require(row["eligibility"] == "eligible" and text(reason), f"{label} requires a specific eligible enrollment gap")
         indexed["reason"] = reason
     observed = check_coordinates(row, indexed, None, closed_at)
-    verify_revision_reviews(files.root, row, entry, policy, observed, closed_at, label)
-    if "buildReceipt" in entry:
-        pair, _ = files.retain(entry["buildReceipt"], f"{label} paired build receipt")
+    # Native intake accepts only provider repository coordinates and PR numbers as lineage links.
+    require(all(link.keys() == {"provider", "number"} and REPOSITORY.fullmatch(link["provider"])
+                for link in row["linkedPullRequests"]),
+            f"{label} requires links with only an owner/repo provider and number")
+    reviews = (("eligibilityDecision", decision), ("lineageReview", lineage))
+    verify_revision_reviews(row, reviews, policy, observed, closed_at, label)
+    if pair is not None:
         row["buildReceipt"] = pair["sha256"]
         indexed["buildReceipt"] = pair
     return row, indexed
@@ -111,19 +122,20 @@ def source_inventory(files, events, opening, start, policy, closed_at):
         base = provider_revision(event, "base")
         require_revision_coordinates(pr, base, label)
         coordinates = {"pullRequest": pr, "base": base, "observedAt": observed_at}
-        receipt = entry.get("buildReceipt")
-        images = paired_images(files.root, receipt, coordinates, label)
-        key = (pr["number"], base, pr["head"], images)
+        pair, images = None, None
+        if "buildReceipt" in entry:
+            pair, builds = files.retain_json(entry["buildReceipt"], f"{label} buildReceipt")
+            images = paired_images(builds, coordinates, label)
+        key = build_identity(coordinates, images)
         if key in by_build:
             require(images is not None, f"{label} repeats a revision without its original paired build receipt")
             require(set(entry) == {"event", "buildReceipt"}, f"{label} repeats a build pair and must supply only retry evidence")
-            build, _ = files.retain(receipt, f"{label} paired build receipt")
-            source.append({"event": retained, "kind": "retry", "sequence": by_build[key], "buildReceipt": build})
+            source.append({"event": retained, "kind": "retry", "sequence": by_build[key], "buildReceipt": pair})
             continue
         require(set(entry) <= {"event", "buildReceipt", "mode", "eligibilityDecision", "lineageReview",
                                "unavailableEnrollmentReason"}, f"{label} uses an unsupported revision field")
         sequence = start + len(rows)
-        row, indexed = revision(files, entry, coordinates, retained, sequence, policy, closed_at, label)
+        row, indexed = revision(files, entry, coordinates, retained, pair, sequence, policy, closed_at, label)
         by_build[key] = sequence
         source.append({"event": retained, "kind": "revision", "sequence": sequence})
         rows.append(row)

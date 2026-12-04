@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -B
 """Verify restricted Microcks custody inputs and replay the reviewed native intake."""
 
 import argparse
@@ -13,9 +13,10 @@ import sys
 import tempfile
 
 from microcks_ledger_io import (
-    CONSUMER, DIGEST, PROVIDER, VerificationError, check_coordinates, cursor_token,
-    digest, document, evidence_document, instant, paired_images, provider_revision,
-    publish_output, read_file, reference, require, text, verify_revision_reviews,
+    CONSUMER, DIGEST, PROVIDER, VerificationError, build_identity, check_coordinates,
+    cursor_token, digest, document, evidence_document, instant, paired_images,
+    provider_revision, publish_output, read_file, reference, require, text,
+    verify_revision_reviews,
 )
 
 
@@ -87,6 +88,12 @@ def source_field(value, mapping, field, default):
     return field_at(value, mapping.get(field, [default]), f"source export {field}")
 
 
+def read_paired_images(root, evidence, row, label):
+    if evidence.get("buildReceipt") is None:
+        return None
+    return paired_images(evidence_document(root, evidence, "buildReceipt", label), row, label)
+
+
 def verify_source_window(root, index, first, through, revisions, closed_at):
     source = evidence_document(root, index, "sourceExport", "original")
     opening = evidence_document(root, index, "openingCursor", "source window")
@@ -142,15 +149,15 @@ def verify_source_window(root, index, first, through, revisions, closed_at):
                     and instant(row.get("observedAt"), f"sequence {sequence} observation time") == at
                     and "buildReceipt" not in entry,
                     "source export revision order, time or event does not match the closed ledger")
-            images = paired_images(root, details.get("buildReceipt"), row, f"sequence {sequence}")
-            key = (row["pullRequest"]["number"], row["base"], row["pullRequest"]["head"], images)
+            images = read_paired_images(root, details, row, f"sequence {sequence}")
+            key = build_identity(row, images)
             require(key not in seen_pairs, "the same source revision and build pair must remain one ledger row")
             seen_pairs.add(key)
             pairs[sequence] = images
             ordinal += 1
         else:
             require(sequence < ordinal and pairs[sequence] is not None
-                    and paired_images(root, entry.get("buildReceipt"), row, "source retry") == pairs[sequence],
+                    and read_paired_images(root, entry, row, "source retry") == pairs[sequence],
                     "source retry must preserve an earlier materialized build pair")
     require(ordinal == through + 1, "source export omits a closed ledger revision")
     if entries:
@@ -376,7 +383,9 @@ def build_manifest(root, approval, closed_at, ledger_bytes, index_bytes):
             reference(root, details.get("buildReceipt"), f"{label} buildReceipt")
             require(row.get("buildReceipt") == details["buildReceipt"]["sha256"],
                     f"{label} build receipt does not match the closed ledger")
-        verify_revision_reviews(root, row, details, ledger["ciPolicy"], observed, closed_at, label)
+        reviews = ((field, evidence_document(root, details, field, label))
+                   for field in ("eligibilityDecision", "lineageReview"))
+        verify_revision_reviews(row, reviews, ledger["ciPolicy"], observed, closed_at, label)
     verify_source_window(root, index, first, through, revision_evidence, closed_at)
     for row, details in revision_evidence:
         label = f"sequence {row['sequence']}"

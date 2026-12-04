@@ -154,10 +154,13 @@ opening token and as the closing token for an empty window.
 - For the first occurrence of a PR revision and build pair, include `mode`
   (`historical` or `prospective`), `eligibilityDecision` and `lineageReview`
   references in the original decision formats above. Their `sequence` is the
-  ledger ordinal for this distinct row. Provide `buildReceipt` when available.
-  Its `baseline` and `candidate` objects each have `side`, the exact git
-  `revision`, and the `ociManifest` digest. For an eligible revision whose
-  enrollment is unavailable, supply `unavailableEnrollmentReason`.
+  ledger ordinal for this distinct row. Each entry in `linkedPullRequests`
+  has only an `owner/repo` `provider` and a positive PR `number`. Provide
+  `buildReceipt` when available. Its `baseline` and `candidate` objects each
+  have `side`, the exact git `revision`, and the `ociManifest` digest. An
+  eligible revision without a receipt requires `unavailableEnrollmentReason`.
+  For an eligible revision with a receipt, supply that reason if enrollment
+  is unavailable, or attach the enrollment when assembling the replay.
 - For an exact-build retry, supply the original `event` and `buildReceipt`.
   The adapter matches the PR number, base, head and both image digests to an
   earlier ledger row and retains the retry receipt's own bytes.
