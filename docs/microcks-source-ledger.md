@@ -123,6 +123,66 @@ review records `linkedPullRequests`. If the ledger has a `buildReceipt`, index
 that exact paired receipt as well. If the revision was excluded or lacks timely
 enrollment, record the specific `reason` and omit `enrollment`.
 
+### Export a synthetic source window
+
+Use the adapter on a closed set of local synthetic deliveries. On Linux with
+Python 3.11 or later and filesystem support for `renameat2` with
+`RENAME_NOREPLACE`, give it the input manifest and a new output directory
+under an existing parent.
+
+```sh
+scripts/export-microcks-source-ledger.py --input "$SOURCE_INPUT" --out "$SOURCE_EXPORT"
+```
+
+The manifest has `version: 1`, `evidenceKind: "synthetic"`, and the following
+fields. Each reference has `path` relative to the manifest's directory and
+`sha256` for the exact file bytes as described above.
+
+| Field | Synthetic input |
+| --- | --- |
+| `openingCursor` | Reference to a JSON record with `position` (the last source position before the window), `after` (the last ledger ordinal before the window), and the original `cursor` token. |
+| `closingCursor` | Reference to a JSON record with `position` (the inclusive final source position), `through` (the inclusive final ledger ordinal), `cursor` and `event` identifying the final delivery, and the RFC 3339 `closedAt`. An empty window uses the opening position, ordinal and cursor with `event: null`. |
+| `ciPolicy` | Reference to the original synthetic CI policy. |
+| `events` | One entry per delivery in source position order. Each has an `event` reference to the original JSON object with `position`, `cursor` and RFC 3339 `observedAt`. Materialized PR records also have `number`, `base` and `head` in the formats above and may include `capability`. |
+
+Positions and ledger ordinals are separate nonnegative integers. Event
+positions start one after the opening position. Observation times must be
+nondecreasing through closure and event cursor tokens must be unique. Tokens
+are nonempty strings or nonnegative integers, with null also allowed as the
+opening token and as the closing token for an empty window.
+
+- For the first occurrence of a PR revision and build pair, include `mode`
+  (`historical` or `prospective`), `eligibilityDecision` and `lineageReview`
+  references in the original decision formats above. Their `sequence` is the
+  ledger ordinal for this distinct row. Provide `buildReceipt` when available.
+  Its `baseline` and `candidate` objects each have `side`, the exact git
+  `revision`, and the `ociManifest` digest. For an eligible revision whose
+  enrollment is unavailable, supply `unavailableEnrollmentReason`.
+- For an exact-build retry, supply the original `event` and `buildReceipt`.
+  The adapter matches the PR number, base, head and both image digests to an
+  earlier ledger row and retains the retry receipt's own bytes.
+- For a delivery outside the ledger, supply the original `event` and a
+  specific reviewed `otherReason`. It counts toward the source window and can
+  be the closing event.
+
+The adapter publishes `source-export.json` with the ordered event digests,
+`closed-ledger.json` with the distinct revisions, `evidence-index.json` with
+the source references, and the exact retained bytes under `source-records/`
+named by their hexadecimal digests.
+The same input produces the same file bytes. A missing position, mismatched
+cursor, or invalid source record exits with status 1 and leaves the new output
+unpublished. The diagnostic names the first missing position and where it was
+detected.
+
+For a synthetic replay, add the retained `independenceReview`, `workflowReview`,
+`workflow` and `workerClass` to the index. Copy the independently prepared
+synthetic enrollment and control evidence into the bundle and add each
+`enrollment` under its matching revision `sequence`. Each eligible revision
+without an enrollment needs its specific `reason` in the index. Hash the final
+ledger and assembled index for the separate synthetic approval and use the
+offline verifier below. The synthetic ledger suite exercises this assembly and
+replay with the reviewed CLI.
+
 ### Enrollment and final reports
 
 Use these `enrollment` fields for an original enrolled revision.
