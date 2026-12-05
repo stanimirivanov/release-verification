@@ -28,6 +28,10 @@ func runFreeze(in io.Reader, out io.Writer) error {
 	if err := decode(in, &input); err != nil {
 		return err
 	}
+	return writeFreeze(input, out)
+}
+
+func writeFreeze(input freezeInput, out io.Writer) error {
 	result, err := buildFreeze(input)
 	if err != nil {
 		return err

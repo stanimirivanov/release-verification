@@ -73,6 +73,47 @@ Keep the original manifest and full private result together with the artifact in
 
 `scorecardCoverage` counts holdout groups, confirmed-break groups, and independently reviewed pairs only when every episode in the group has all paid ranking telemetry. It reports `calibrationCostGaps`, `holdoutCostGaps`, `lateCalibration`, `scheduledWorkerClasses` and `blockers`. Scheduled episodes need a common worker class, and the retained policy evidence still needs review. Keep both summaries and episode findings in the restricted location through freeze. The held-out scorecard applies the existing advancement rule after replay.
 
+## Freeze a synthetic intake projection offline
+
+Run the synthetic handoff on Linux with the `rv` binary built using the Go version in `go.mod`. Retain three input files.
+
+| File | Contents |
+| --- | --- |
+| `freeze-evidence.json` | Only the `freezeEvidence` object from native synthetic intake, with `evidenceKind` set to `synthetic` and `split.holdoutSealed` set to `true`. Preserve the original JSON number tokens when extracting the projection because runner output contributes to archive digests. |
+| `reviewed-policy-fields.json` | An array of the [reviewed policy objects](benchmark-comparison.md#freeze-calibration-and-schedules), one per projected calibration and holdout episode. Supply the `episode` and reviewed fields. Omit `enrollment` because the handoff supplies the pinned enrollment from the projection. |
+| `scheduler.json` | The [pinned scheduler declaration](benchmark-comparison.md#freeze-calibration-and-schedules), including the exact local executable SHA-256, absolute path, reviewed Argus revision, interface versions and timeout. |
+
+For the synthetic verification, use the local `./cmd/predictive-ordered-schedule` binary built with Go 1.26.11 from [reviewed Argus revision `34c87e39e546a3d5a6718b17862bae36c4f33878`](https://github.com/stanimirivanov/argus/commit/34c87e39e546a3d5a6718b17862bae36c4f33878). Set `RV` and `RV_ARGUS_ORDERED_SCHEDULE` to the absolute paths of the two executables. Verify the review reference and executable digest against the local build before scheduling.
+
+```sh
+set -eu
+umask 077
+jq -n --arg executable "$RV_ARGUS_ORDERED_SCHEDULE" \
+  --arg sha256 "$(sha256sum "$RV_ARGUS_ORDERED_SCHEDULE" | cut -d ' ' -f1)" \
+  '{executable: $executable, sha256: $sha256, timeoutMilliseconds: 2000,
+    producerRevision: "34c87e39e546a3d5a6718b17862bae36c4f33878",
+    requestVersion: "argus.dev/predictive-ordered-schedule-request/v1",
+    responseVersion: "argus.dev/predictive-ordered-schedule/v1"}' > scheduler.json
+
+"$RV" benchmark freeze-intake --projection freeze-evidence.json \
+  --policies reviewed-policy-fields.json --scheduler scheduler.json --out freeze-run
+"$RV" benchmark freeze-intake --projection freeze-evidence.json \
+  --policies reviewed-policy-fields.json --scheduler scheduler.json --out freeze-rerun
+cmp freeze-run/freeze.json freeze-rerun/freeze.json
+cmp freeze-run/freeze.sha256 freeze-rerun/freeze.sha256
+test "$(head -c -1 freeze-run/freeze.json | sha256sum | cut -d ' ' -f1)" = \
+  "$(cat freeze-run/freeze.sha256)"
+```
+
+Each output directory must be new. A successful handoff publishes `freeze.json` in the native freeze format and `freeze.sha256` with its lowercase SHA-256 over the compact JSON without the final newline. The handoff supplies only the projected training and calibration archives, calibration costs and scheduled enrollments to native freeze. Native freeze checks feature cutoffs and computes the comparisons and schedules.
+
+From the Release Verification root, run the complete fixture with the reviewed scheduler. It calls native intake for three training groups, one calibration group and two holdout groups, compares the handoff with native freeze, and verifies the repeated artifacts. The rejection cases exercise the private input, incorrect policy joins and injected holdout evidence.
+
+```sh
+RV_ARGUS_ORDERED_SCHEDULE="$RV_ARGUS_ORDERED_SCHEDULE" go test -count=1 ./internal/benchmark \
+  -run '^(TestBenchmarkFreezesSyntheticIntakeWithPinnedLocalScheduler|TestBenchmarkRejectsUnsealedIntakeEvidenceAndPolicyJoins)$'
+```
+
 ## Freeze with the approved policy evidence
 
 Share only `freeze-evidence.json` with the authorized calibration and freeze job. It contains the same pinned split, training and calibration control archives, calibration costs, and calibration/holdout enrollment references. The holdout entries in the split keep archive and enrollment digests and pre-cutoff histories. Holdout completion times, reports, and paid runtimes stay outside this projection.
