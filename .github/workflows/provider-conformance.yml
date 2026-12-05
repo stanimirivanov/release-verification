@@ -65,7 +65,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: release-verification
           persist-credentials: false
-      - name: Check out the reviewed Argus scheduler
+      - name: Check out reviewed Argus
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: stanimirivanov/argus
@@ -76,18 +76,21 @@ jobs:
         with:
           go-version-file: reviewed-argus/go.mod
           cache-dependency-path: reviewed-argus/go.sum
-      - name: Build the reviewed Argus scheduler
+      - name: Build the reviewed Argus commands
         working-directory: reviewed-argus
         run: |
           test "$(git rev-parse HEAD)" = "$REVIEWED_ARGUS_REVISION"
-          go build -mod=readonly -buildvcs=true -trimpath -o "$RUNNER_TEMP/predictive-ordered-schedule" ./cmd/predictive-ordered-schedule
+          go build -mod=readonly -buildvcs=true -trimpath -o "$RUNNER_TEMP/" \
+            ./cmd/predictive-ordered-schedule ./cmd/predictive-decisions
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: release-verification/go.mod
           cache-dependency-path: release-verification/go.sum
       - name: Run every synthetic intake-to-scorecard test
         working-directory: release-verification
-        run: python3 -B scripts/check-synthetic-scorecard.py "$RUNNER_TEMP/predictive-ordered-schedule"
+        run: |
+          python3 -B scripts/check-synthetic-scorecard.py \
+            "$RUNNER_TEMP/predictive-ordered-schedule" "$RUNNER_TEMP/predictive-decisions"
 
   verify:
     runs-on: ubuntu-24.04

@@ -1,4 +1,4 @@
-"""Run the synthetic intake-to-scorecard fixture with the reviewed Argus scheduler."""
+"""Run the synthetic intake-to-scorecard and decision policy checks with reviewed Argus binaries."""
 
 import argparse
 import json
@@ -10,36 +10,49 @@ import sys
 
 REVIEWED_ARGUS_REVISION = "34c87e39e546a3d5a6718b17862bae36c4f33878"
 MISMATCH_TEST = "TestBenchmarkRejectsMismatchedOfflineScorecardEvidence"
+LATE_HISTORY_TEST = "TestBenchmarkRejectsLateArgusDecisionHistory"
+DECISION_MISMATCH_TEST = "TestBenchmarkRejectsMismatchedArgusDecisionPolicy"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
     "TestBenchmarkReportsIncompleteOfflineScorecardEvidence",
+    "TestBenchmarkBuildsSyntheticArgusDecisionPolicy",
+    LATE_HISTORY_TEST,
+    DECISION_MISMATCH_TEST,
+    "TestBenchmarkRejectsUnsealedArgusDecisionInputs",
+    "TestBenchmarkRejectsUnpinnedArgusDecisions",
+    "TestDecisionOutputCopyEnforcesLimit",
 )
 EXPECTED = set(TESTS) | {
-    f"{MISMATCH_TEST}/{case}" for case in (
-        "freeze", "retained_digest", "unsealed_split", "mismatched_split", "archive", "paid_costs",
+    f"{test}/{case}"
+    for test, cases in (
+        (MISMATCH_TEST, ("freeze", "retained_digest", "unsealed_split", "mismatched_split", "archive", "paid_costs")),
+        (LATE_HISTORY_TEST, ("0s", "1s")),
+        (DECISION_MISMATCH_TEST, ("candidate", "manifest")),
     )
+    for case in cases
 }
 
 
-def verify_scheduler(scheduler):
-    if not scheduler.is_file() or not os.access(scheduler, os.X_OK):
-        raise ValueError("scheduler must be a local executable")
-    info = json.loads(subprocess.check_output(["go", "version", "-m", "-json", scheduler]))
+def verify_argus_binary(binary, command):
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError(f"{command} must be a local executable")
+    info = json.loads(subprocess.check_output(["go", "version", "-m", "-json", binary]))
     settings = {setting["Key"]: setting["Value"] for setting in info.get("Settings", [])}
-    if (info.get("Path") != "github.com/stanimirivanov/argus/cmd/predictive-ordered-schedule"
+    if (info.get("Path") != f"github.com/stanimirivanov/argus/cmd/{command}"
             or info.get("GoVersion") != "go1.26.11"
             or settings.get("vcs.revision") != REVIEWED_ARGUS_REVISION
             or settings.get("vcs.modified") != "false"):
-        raise ValueError(f"scheduler must be a clean Go 1.26.11 build from Argus {REVIEWED_ARGUS_REVISION}")
+        raise ValueError(f"{command} must be a clean Go 1.26.11 build from Argus {REVIEWED_ARGUS_REVISION}")
 
 
-def run_tests(scheduler):
+def run_tests(scheduler, decisions):
     passed, skipped = set(), set()
     selection = "^(" + "|".join(TESTS) + ")$"
     with subprocess.Popen(
         ["go", "test", "-json", "-count=1", "-run", selection, "./internal/benchmark"],
-        env={**os.environ, "RV_ARGUS_ORDERED_SCHEDULE": str(scheduler)},
+        env={**os.environ, "RV_ARGUS_ORDERED_SCHEDULE": str(scheduler),
+             "RV_ARGUS_PREDICTIVE_DECISIONS": str(decisions)},
         stdout=subprocess.PIPE, text=True,
     ) as run:
         for line in run.stdout:
@@ -61,10 +74,13 @@ def run_tests(scheduler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scheduler", type=Path)
-    scheduler = parser.parse_args().scheduler.resolve()
+    parser.add_argument("decisions", type=Path)
+    args = parser.parse_args()
     try:
-        verify_scheduler(scheduler)
-        run_tests(scheduler)
+        scheduler, decisions = args.scheduler.resolve(), args.decisions.resolve()
+        verify_argus_binary(scheduler, "predictive-ordered-schedule")
+        verify_argus_binary(decisions, "predictive-decisions")
+        run_tests(scheduler, decisions)
     except (OSError, subprocess.SubprocessError, ValueError) as err:
         sys.exit(f"{parser.prog}: {err}")
 
