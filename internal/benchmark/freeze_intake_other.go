@@ -2,8 +2,8 @@
 
 package benchmark
 
-import "errors"
+import "fmt"
 
-func publishFreezeDirectory(staged, target string) error {
-	return errors.New("publishing an intake freeze requires Linux")
+func publishBenchmarkDirectory(staged, target, kind string) error {
+	return fmt.Errorf("publishing an intake %s requires Linux", kind)
 }

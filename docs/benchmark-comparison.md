@@ -39,6 +39,52 @@ A cost report specifies `episode`, `workerClass`, and an immutable `source` for 
 
 The primary cap is 50% of the median complete full-control paid cost for the cohort. Sensitivity runs use 25% and 75%, rounded down to whole milliseconds. With a sealed holdout split, every control used for common calibration must complete strictly before the earliest scheduled holdout enrollment. The artifact retains the scheduler executable digest and producer revision and interface, every schedule with its supplied order, the policy and corpus identities, the calibration replay and the decision rule. The strongest deterministic comparator is the arm with the highest deduplicated confirmed yield per paid runner minute at the primary cap. Ties use declared dependency, shape sampling, then recent failure.
 
+## Prepare a synthetic Argus decision policy
+
+Run `rv benchmark decision-policy` on Linux for one calibration or holdout episode in the sealed synthetic intake projection. Use the reviewed [`predictive-decisions` contract](https://github.com/stanimirivanov/argus/blob/34c87e39e546a3d5a6718b17862bae36c4f33878/docs/integrations/predictive-benchmark.md#decision-evidence) for the unlabeled request, training index, observations, and constraints. The adapter checks the enrollment and stages only the indexed prior controls covered by the reviewed history. Holdout archives and paid runtimes stay outside this step.
+
+The fixture's review record has these fields.
+
+| Field | Contents |
+| --- | --- |
+| `policy` | Reviewed policy for the target Release Verification episode, including estimates and dependency decision. The sealed projection supplies enrollment and the adapter supplies `model`. |
+| `argusEpisode`, `sourcePullKey`, `manifestSHA256` | Reviewed Argus identities for the target request and constraints, bound to the policy's enrolled change. |
+| `history` | Reviewed Argus training episode to Release Verification archive and observation crosswalk, using the existing model-evidence format. |
+| `candidateIds`, `environmentIds`, `additionalCheckMilliseconds` | Reviewed crosswalk and paired cost projection described above. |
+
+Build both binaries from a clean checkout of [reviewed Argus revision `34c87e39e546a3d5a6718b17862bae36c4f33878`](https://github.com/stanimirivanov/argus/commit/34c87e39e546a3d5a6718b17862bae36c4f33878). Set `RV` to the Release Verification binary and `RV_ARGUS_PREDICTIVE_DECISIONS` and `RV_ARGUS_ORDERED_SCHEDULE` to the absolute paths of the Argus binaries.
+
+```sh
+set -eu
+argus_checkout=/absolute/path/to/reviewed-argus
+(
+  cd "$argus_checkout"
+  test "$(git rev-parse HEAD)" = "34c87e39e546a3d5a6718b17862bae36c4f33878"
+  test -z "$(git status --porcelain)"
+  CGO_ENABLED=0 GOTOOLCHAIN=go1.26.11 go build -mod=readonly -buildvcs=true -trimpath \
+    -o "$RV_ARGUS_PREDICTIVE_DECISIONS" ./cmd/predictive-decisions
+  CGO_ENABLED=0 GOTOOLCHAIN=go1.26.11 go build -mod=readonly -buildvcs=true -trimpath \
+    -o "$RV_ARGUS_ORDERED_SCHEDULE" ./cmd/predictive-ordered-schedule
+)
+"$RV" benchmark decision-policy --projection freeze-evidence.json \
+  --review decision-review.json --request argus-target.json \
+  --training-index training/index.json --constraints constraints.json \
+  --predictive-decisions "$RV_ARGUS_PREDICTIVE_DECISIONS" \
+  --executable-sha256 "$(sha256sum "$RV_ARGUS_PREDICTIVE_DECISIONS" | cut -d ' ' -f1)" \
+  --out decision-run
+```
+
+The result directory retains `request.json`, the unmodified `decision.json`, the pinned executable digest, and exact copies of the constraints, training index, and indexed observations. `policy.json` is the single reviewed policy for the selected episode with its Argus model evidence and provenance pins. Include that object in the [intake-to-freeze policy array](benchmark-intake.md#freeze-a-synthetic-intake-projection-offline) with a fixture policy for each other episode. Preserve the embedded decision's compact JSON when assembling the array.
+
+Run the synthetic verification from the Release Verification root. It uses both pinned binaries, compares the retained decision against a direct Argus execution, and verifies that the generated policy reaches native freeze and scorecard. It also checks cutoff and crosswalk failures.
+
+```sh
+RV_ARGUS_PREDICTIVE_DECISIONS="$RV_ARGUS_PREDICTIVE_DECISIONS" \
+RV_ARGUS_ORDERED_SCHEDULE="$RV_ARGUS_ORDERED_SCHEDULE" \
+  go test -count=1 ./internal/benchmark \
+  -run '^TestBenchmark(BuildsSyntheticArgusDecisionPolicy|RejectsLateArgusDecisionHistory|RejectsMismatchedArgusDecisionPolicy|RejectsUnsealedArgusDecisionInputs|RejectsUnpinnedArgusDecisions)$'
+```
+
 ## Replay realized costs
 
 After retaining the freeze and its digest, open one pinned holdout archive and its paid cost report. Submit an object with `freeze`, `freezeSHA256`, `archive` and `costs`. Compute the freeze SHA-256 over the emitted compact object without its final newline.
