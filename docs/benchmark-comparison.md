@@ -101,7 +101,7 @@ Use `rv benchmark decision-policy-batch` on Linux with the sealed synthetic inta
 
 Use the [synthetic intake freeze instructions](benchmark-intake.md#freeze-a-synthetic-intake-projection-offline) for the pinned scheduler declaration. The batch publishes `policies.json` in projection order and retains the individual adapter artifacts in `episodes/1`, `episodes/2`, and so on in the same order. Each directory's `policy.json` names the episode. Publication requires a new output directory and succeeds only when every episode has a valid policy. The generated array preserves the embedded decisions for freeze.
 
-From the Release Verification root, use the same two reviewed Argus binaries as the single-episode verification. The tests compare each policy and its evidence against individual runs, freeze the batch with the pinned scheduler, and check that invalid manifests and a mismatched history prevent publication.
+From the Release Verification root, use the same two reviewed Argus binaries as the single-episode verification. The tests compare each policy and its evidence against individual runs, freeze the batch with the pinned scheduler, and check that invalid manifests and a mismatched history prevent publication. The [pinned Argus CI check](#run-the-pinned-argus-ci-check-locally) also runs both batch tests and requires all five rejection subtests.
 
 ```sh
 RV_ARGUS_PREDICTIVE_DECISIONS="$RV_ARGUS_PREDICTIVE_DECISIONS" \
@@ -190,7 +190,9 @@ The check verifies both executables' build information and passes their paths to
 
 The same command runs `TestBenchmarkScoresCalibratedArgusRanking`. Its first held-out episode has 24 completed prior controls, which give Argus 21 calibration examples across three checks. At the 75% cap of 232 ms, the required check and higher-risk optional check fit in 210 ms. Both optional checks fail in the held-out control, and replay credits the higher-risk finding within budget.
 
-Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a skipped result even when Go exits successfully, and an expected result that never appeared. The verifier checks both failure paths for the calibrated ranking case.
+The batch tests compare retained policies and evidence with individual runs and pass the batch to native freeze. The verifier requires both batch tests and each rejection subtest (`empty`, `missing`, `duplicate`, `unrelated`, and `swapped_history`). The expanded check requires all 12 tests and 15 subtests.
+
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a skipped result even when Go exits successfully, and an expected result that never appeared. The guard tests exercise skipped and missing results for the calibrated ranking and batch cases.
 
 ## Regenerate the held-out scorecard
 
