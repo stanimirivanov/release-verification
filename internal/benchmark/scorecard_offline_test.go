@@ -130,6 +130,12 @@ func TestBenchmarkReportsIncompleteOfflineScorecardEvidence(t *testing.T) {
 
 func makeOfflineScorecardFixture(t *testing.T) map[string]any {
 	t.Helper()
+	input, _ := makeRetainedOfflineScorecardFixture(t)
+	return input
+}
+
+func makeRetainedOfflineScorecardFixture(t *testing.T) (map[string]any, json.RawMessage) {
+	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Skip("the freeze-intake handoff fixture requires Linux")
 	}
@@ -144,7 +150,11 @@ func makeOfflineScorecardFixture(t *testing.T) map[string]any {
 			Archive, PaidCosts json.RawMessage
 		}
 	}
-	if err := runBenchmark(t, "intake", input, &batch); err != nil {
+	var retained json.RawMessage
+	if err := runBenchmark(t, "intake", input, &retained); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(retained, &batch); err != nil {
 		t.Fatal(err)
 	}
 	var projection struct {
@@ -216,7 +226,7 @@ func makeOfflineScorecardFixture(t *testing.T) map[string]any {
 		t.Fatal(err)
 	}
 	return map[string]any{"freeze": json.RawMessage(frozen), "freezeSHA256": strings.TrimSpace(string(digest)),
-		"split": projection.Split, "archives": archives, "costs": costs, "independentPairs": reviews}
+		"split": projection.Split, "archives": archives, "costs": costs, "independentPairs": reviews}, retained
 }
 
 func offlineScorecardArgs(t *testing.T, input map[string]any) []string {

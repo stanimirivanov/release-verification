@@ -27,14 +27,11 @@ func runScorecardOffline(args []string, out io.Writer) error {
 		return errors.New(usage)
 	}
 
-	digest, err := os.ReadFile(*digestPath)
+	digest, err := readRetainedFreezeDigest(*digestPath)
 	if err != nil {
-		return fmt.Errorf("read retained freeze digest: %w", err)
+		return err
 	}
-	input := scorecardInput{FreezeSHA256: strings.TrimSpace(string(digest))}
-	if !sha256Text(input.FreezeSHA256) {
-		return errors.New("retained freeze digest must be a lowercase SHA-256")
-	}
+	input := scorecardInput{FreezeSHA256: digest}
 	for _, artifact := range []struct {
 		name, path string
 		target     any
@@ -53,4 +50,16 @@ func runScorecardOffline(args []string, out io.Writer) error {
 		return errors.New("expected the original sealed holdout split")
 	}
 	return writeScorecard(input, out)
+}
+
+func readRetainedFreezeDigest(path string) (string, error) {
+	digest, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read retained freeze digest: %w", err)
+	}
+	pin := strings.TrimSpace(string(digest))
+	if !sha256Text(pin) {
+		return "", errors.New("retained freeze digest must be a lowercase SHA-256")
+	}
+	return pin, nil
 }

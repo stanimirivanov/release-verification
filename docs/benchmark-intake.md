@@ -176,3 +176,31 @@ jq -cj '.' freeze.json | sha256sum > freeze.sha256
 The freeze command rejects holdout archives and holdout paid exports. The common calibration must complete strictly before the earliest scheduled holdout enrollment. Resolve missing calibration telemetry from attributable owner records before freezing. When a control or review reference changes, retain the updated intake result and rerun the dependent steps against the new pinned inputs. Have the ledger custodian review and retain a corrected closure separately if source rows or lineage links need correction.
 
 After recording the freeze digest, authorize replay reviewers to open the matching holdout archives and paid exports in the restricted result. Use the split's holdout episode IDs to locate each inventory row. Use the exact split and the `census.independentPairs` references for the [held-out scorecard](benchmark-comparison.md#regenerate-the-held-out-scorecard). A natural batch with records for both pairs verifies intake. Scheduling remains governed by the existing selection policy pending qualified held-out evidence and its review.
+
+## Extract synthetic holdout evidence after freeze
+
+Use `rv benchmark extract-holdout` on Linux with the retained freeze, its separately retained digest, the original sealed split used for freeze, and the private synthetic intake result. The command verifies the freeze and sealed split before opening the private result. The intake must match the pinned split.
+
+```sh
+"$RV" benchmark extract-holdout \
+  --freeze freeze-run/freeze.json --freeze-sha256 retained/freeze.sha256 \
+  --split split.json --intake intake-result.json --out holdout-evidence
+```
+
+The command writes the original `split.json`, `holdout-archives.json`, `holdout-costs.json`, and `independent-pairs.json` into a new directory. The arrays come from pinned holdout inventory rows and the intake census's retained pair reviews. The command publishes the directory atomically after validation. If a cost report is absent, its episode contributes the native incomplete-evidence gap at scoring.
+
+```sh
+"$RV" benchmark scorecard-offline \
+  --freeze freeze-run/freeze.json --freeze-sha256 retained/freeze.sha256 \
+  --split holdout-evidence/split.json --archives holdout-evidence/holdout-archives.json \
+  --costs holdout-evidence/holdout-costs.json --independent-pairs holdout-evidence/independent-pairs.json \
+  > scorecard.json
+```
+
+Run the synthetic verification from the repository root with the [reviewed Argus scheduler](#freeze-a-synthetic-intake-projection-offline). The two-pair fixture compares the extracted scorecard with manual assembly and verifies missing-cost reporting. The negative cases check that freeze and split pin failures take precedence over a missing private input and that conflicting holdout identities prevent publication.
+
+```sh
+RV_ARGUS_ORDERED_SCHEDULE="$RV_ARGUS_ORDERED_SCHEDULE" \
+  go test -count=1 ./internal/benchmark \
+  -run '^TestBenchmark(ExtractsSyntheticHoldoutEvidence|RetainsMissingExtractedHoldoutCosts|ChecksHoldoutPinsBeforeReadingPrivateIntake|RejectsConflictingSyntheticHoldoutEvidence)$'
+```
