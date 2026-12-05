@@ -114,7 +114,7 @@ func pinBenchmarkExecutable(path, expected, kind string) (string, func(), error)
 		return "", nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
-	file, err := os.OpenFile(filepath.Join(dir, "predictive"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0700)
+	file, err := os.OpenFile(filepath.Join(dir, kind), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0700)
 	if err != nil {
 		cleanup()
 		return "", nil, err

@@ -230,21 +230,21 @@ func runPinnedDecisions(executable, digest string, request []byte, index, constr
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("predictive-decisions: %w", ctx.Err())
 		}
-		return nil, fmt.Errorf("predictive-decisions failed: %w: %s", err, bytes.TrimSpace(stderr.Bytes()))
+		return nil, fmt.Errorf("predictive-decisions failed: %w: %s", err, bytes.TrimSpace(stderr.buffer.Bytes()))
 	}
-	return stdout.Bytes(), nil
+	return stdout.buffer.Bytes(), nil
 }
 
 type boundedDecisionOutput struct {
-	bytes.Buffer
-	limit int
+	buffer bytes.Buffer
+	limit  int
 }
 
 func (b *boundedDecisionOutput) Write(p []byte) (int, error) {
-	if len(p) > b.limit-b.Len() {
+	if len(p) > b.limit-b.buffer.Len() {
 		return 0, errors.New("predictive-decisions output exceeds its byte limit")
 	}
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
 }
 
 func assembleDecisionPolicy(review decisionReview, prepared preparedEpisode, entry splitEpisode, controls map[string]reviewedControl, request, index, constraints, decision []byte) (reviewedPolicy, error) {
