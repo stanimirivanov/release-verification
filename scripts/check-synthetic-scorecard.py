@@ -17,6 +17,7 @@ TESTS = (
     MISMATCH_TEST,
     "TestBenchmarkReportsIncompleteOfflineScorecardEvidence",
     "TestBenchmarkBuildsSyntheticArgusDecisionPolicy",
+    "TestBenchmarkScoresCalibratedArgusRanking",
     LATE_HISTORY_TEST,
     DECISION_MISMATCH_TEST,
     "TestBenchmarkRejectsUnsealedArgusDecisionInputs",
