@@ -74,7 +74,32 @@ Keep the original manifest and full private result together with the artifact in
 
 ### Extract the freeze projection
 
-Run this in the restricted directory with the native `intake-result.json`. Use the Go version in `go.mod`. The extractor copies the projection as raw JSON to preserve the runner output number tokens used to compute archive digests.
+Run the native extractor in the restricted directory with a retained synthetic `intake-result.json`. Use the Go version in `go.mod` to build `rv`.
+
+```sh
+umask 077
+"$RV" benchmark extract-freeze-projection < intake-result.json > freeze-evidence.json
+```
+
+The command verifies that the embedded projection matches the original sealed split and its archive and enrollment pins. It emits the original `freezeEvidence` object so the archive digests and raw runner output number tokens are preserved. Held-out archives, findings, completion times, and paid runtimes stay outside the projection. Pass the successful output directly to [batch decision policy preparation](benchmark-comparison.md#prepare-synthetic-decision-policies-in-a-batch) and [offline freeze](#freeze-a-synthetic-intake-projection-offline).
+
+To repeat the synthetic verification, [build both reviewed Argus binaries and set their paths](benchmark-comparison.md#prepare-a-synthetic-argus-decision-policy). The fixture passes the extractor output directly to the batch and freeze commands and checks rejection of invalid projections without emitting evidence.
+
+```sh
+(
+  set -eu
+  test -x "${RV_ARGUS_PREDICTIVE_DECISIONS:?Set the pinned predictive-decisions path}"
+  test -x "${RV_ARGUS_ORDERED_SCHEDULE:?Set the pinned predictive-ordered-schedule path}"
+  RV_ARGUS_PREDICTIVE_DECISIONS="$RV_ARGUS_PREDICTIVE_DECISIONS" \
+    RV_ARGUS_ORDERED_SCHEDULE="$RV_ARGUS_ORDERED_SCHEDULE" \
+    go test -count=1 ./internal/benchmark \
+    -run '^TestBenchmark(ExtractsSyntheticFreezeProjection|ConsumesExtractedFreezeProjection|RejectsInvalidFreezeProjection)$'
+)
+```
+
+#### Extract the projection from a retained owner intake
+
+Run this in the restricted directory with the native owner `intake-result.json`. Use the Go version in `go.mod`. The extractor copies the projection as raw JSON to preserve the runner output number tokens used to compute archive digests.
 
 ```sh
 (
