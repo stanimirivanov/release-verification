@@ -15,6 +15,7 @@ MISMATCH = "TestBenchmarkRejectsMismatchedOfflineScorecardEvidence"
 LATE_HISTORY = "TestBenchmarkRejectsLateArgusDecisionHistory"
 DECISION_MISMATCH = "TestBenchmarkRejectsMismatchedArgusDecisionPolicy"
 OUTPUT_LIMIT = "TestDecisionOutputCopyEnforcesLimit"
+RANKING = "TestBenchmarkScoresCalibratedArgusRanking"
 EXPECTED = [
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH,
@@ -32,6 +33,7 @@ EXPECTED = [
     "TestBenchmarkRejectsUnsealedArgusDecisionInputs",
     "TestBenchmarkRejectsUnpinnedArgusDecisions",
     OUTPUT_LIMIT,
+    RANKING,
 ]
 
 
@@ -92,8 +94,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
             GO_TEST_STATUS=str(exit_code),
         )
 
-    def test_skipped_subtest_fails_even_when_go_test_succeeds(self):
-        for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s"):
+    def test_skipped_result_fails_even_when_go_test_succeeds(self):
+        for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s", RANKING):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -104,7 +106,7 @@ class SyntheticScorecardCITest(unittest.TestCase):
                 self.assertIn(f"skipped: {skipped}", result.stderr)
 
     def test_missing_expected_result_fails_even_when_go_test_succeeds(self):
-        for missing in (f"{MISMATCH}/paid_costs", f"{DECISION_MISMATCH}/candidate", OUTPUT_LIMIT):
+        for missing in (f"{MISMATCH}/paid_costs", f"{DECISION_MISMATCH}/candidate", OUTPUT_LIMIT, RANKING):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 

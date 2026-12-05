@@ -163,7 +163,9 @@ CGO_ENABLED=0 GOTOOLCHAIN=go1.27.4 python3 -B scripts/check-synthetic-scorecard.
 
 The check verifies both executables' build information and passes their paths to the fixtures. The freeze and decision policy adapter check the binaries' SHA-256 digests. The intake-to-scorecard fixture runs intake and freeze twice and compares the scorecards byte for byte with each other and direct native scoring. The decision policy tests feed a pinned Argus decision through native freeze and scorecard, exercise rejected evidence, and check the subprocess output limit. Every expected test and subtest must pass. Test execution uses only local synthetic evidence.
 
-Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a skipped subtest even when Go exits successfully, and an expected result that never appeared.
+The same command runs `TestBenchmarkScoresCalibratedArgusRanking`. Its first held-out episode has 24 completed prior controls, which give Argus 21 calibration examples across three checks. At the 75% cap of 232 ms, the required check and higher-risk optional check fit in 210 ms. Both optional checks fail in the held-out control, and replay credits the higher-risk finding within budget.
+
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a skipped result even when Go exits successfully, and an expected result that never appeared. The verifier checks both failure paths for the calibrated ranking case.
 
 ## Regenerate the held-out scorecard
 

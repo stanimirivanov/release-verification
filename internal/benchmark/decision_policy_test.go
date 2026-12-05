@@ -335,7 +335,26 @@ func fixtureControlIdentity(t *testing.T, archive json.RawMessage) fixtureContro
 	return identity
 }
 
+type fixtureArgusTest struct {
+	SuiteKey     string   `json:"suiteKey"`
+	TestKey      string   `json:"testKey"`
+	Decision     string   `json:"decision"`
+	Reasons      []string `json:"reasons"`
+	Capabilities []string `json:"capabilities"`
+	MappingKeys  []string `json:"mappingKeys"`
+	Outcome      string   `json:"outcome"`
+	DurationMS   int      `json:"durationMs"`
+}
+
 func fixtureArgusObservation(t *testing.T, control fixtureControl, cutoff time.Time, name string) (map[string]any, string) {
+	t.Helper()
+	return fixtureArgusObservationWithTests(t, control, cutoff, name, []fixtureArgusTest{{
+		SuiteKey: "api", TestKey: "orders", Decision: "RUN_REQUIRED", Reasons: []string{"DIRECT_CAPABILITY_IMPACT"},
+		Capabilities: []string{"orders"}, MappingKeys: []string{}, Outcome: "failed", DurationMS: 60,
+	}})
+}
+
+func fixtureArgusObservationWithTests(t *testing.T, control fixtureControl, cutoff time.Time, name string, tests []fixtureArgusTest) (map[string]any, string) {
 	t.Helper()
 	owner, repo, _ := strings.Cut(control.Snapshot.Provider, "/")
 	var payload bytes.Buffer
@@ -351,10 +370,10 @@ func fixtureArgusObservation(t *testing.T, control fixtureControl, cutoff time.T
   "testRepository":{"provider":"github","host":"github.com","providerRepositoryId":"fixture-tests","owner":"fixture","name":"tests"},
   "testRevision":{"algorithm":"git-sha1","digest":%q},"adapter":"playwright","project":null,"environment":null,"controlAttemptId":%q,
   "controlStartedAt":%q,"controlCompletedAt":%q,
-  "tests":[{"suiteKey":"api","testKey":"orders","decision":"RUN_REQUIRED","reasons":["DIRECT_CAPABILITY_IMPACT"],
-    "capabilities":["orders"],"mappingKeys":[],"outcome":"failed","durationMs":60}]}`, repo, owner, repo, control.PullRequest.Number,
+  "tests":%s}`, repo, owner, repo, control.PullRequest.Number,
 		control.Base, control.PullRequest.Head, cutoff.Format(time.RFC3339), name, fixtureDigest("synthetic training manifest"),
-		cutoff.Format(time.RFC3339), strings.Repeat("d", 40), name, cutoff.Add(time.Second).Format(time.RFC3339), cutoff.Add(2*time.Second).Format(time.RFC3339))
+		cutoff.Format(time.RFC3339), strings.Repeat("d", 40), name, cutoff.Add(time.Second).Format(time.RFC3339), cutoff.Add(2*time.Second).Format(time.RFC3339),
+		decisionFixtureJSON(t, tests))
 	if err := json.Compact(&payload, []byte(raw)); err != nil {
 		t.Fatal(err)
 	}
