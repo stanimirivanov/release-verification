@@ -32,22 +32,34 @@ type decisionReview struct {
 	AdditionalCheckMS map[string]*int64      `json:"additionalCheckMilliseconds"`
 }
 
+type decisionPolicyFiles struct {
+	Review        string `json:"review"`
+	Request       string `json:"request"`
+	TrainingIndex string `json:"trainingIndex"`
+	Constraints   string `json:"constraints"`
+}
+
+type decisionPolicyExecutable struct {
+	path, sha256 string
+}
+
 func runDecisionPolicy(args []string) error {
 	flags := flag.NewFlagSet("decision-policy", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	projectionPath := flags.String("projection", "", "synthetic sealed intake projection")
-	reviewPath := flags.String("review", "", "reviewed policy and Argus crosswalk")
-	requestPath := flags.String("request", "", "unlabeled Argus target request")
-	indexPath := flags.String("training-index", "", "Argus training index")
-	constraintsPath := flags.String("constraints", "", "reviewed Argus constraints")
+	var files decisionPolicyFiles
+	flags.StringVar(&files.Review, "review", "", "reviewed policy and Argus crosswalk")
+	flags.StringVar(&files.Request, "request", "", "unlabeled Argus target request")
+	flags.StringVar(&files.TrainingIndex, "training-index", "", "Argus training index")
+	flags.StringVar(&files.Constraints, "constraints", "", "reviewed Argus constraints")
 	executable := flags.String("predictive-decisions", "", "absolute path to reviewed Argus binary")
 	executableSHA := flags.String("executable-sha256", "", "reviewed local Argus binary digest")
 	out := flags.String("out", "", "new output directory")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() != 0 || *projectionPath == "" || *reviewPath == "" || *requestPath == "" || *indexPath == "" ||
-		*constraintsPath == "" || *out == "" || !filepath.IsAbs(*executable) || !sha256Text(*executableSHA) {
+	if flags.NArg() != 0 || *projectionPath == "" || files.Review == "" || files.Request == "" || files.TrainingIndex == "" ||
+		files.Constraints == "" || *out == "" || !filepath.IsAbs(*executable) || !sha256Text(*executableSHA) {
 		return errors.New("usage: rv benchmark decision-policy --projection FILE --review FILE --request FILE --training-index FILE --constraints FILE --predictive-decisions ABSOLUTE_PATH --executable-sha256 SHA256 --out NEW_DIR")
 	}
 	target := filepath.Clean(*out)
@@ -58,49 +70,64 @@ func runDecisionPolicy(args []string) error {
 	if err := readBenchmarkFile(*projectionPath, &projection); err != nil {
 		return fmt.Errorf("invalid intake projection: %w", err)
 	}
-	var review decisionReview
-	if err := readBenchmarkFile(*reviewPath, &review); err != nil {
-		return fmt.Errorf("invalid decision policy review: %w", err)
+	review, err := readDecisionReview(files.Review)
+	if err != nil {
+		return err
 	}
+	_, err = publishDecisionPolicy(target, projection, review, files, decisionPolicyExecutable{path: *executable, sha256: *executableSHA})
+	return err
+}
+
+func readDecisionReview(path string) (decisionReview, error) {
+	var review decisionReview
+	if err := readBenchmarkFile(path, &review); err != nil {
+		return decisionReview{}, fmt.Errorf("invalid decision policy review: %w", err)
+	}
+	return review, nil
+}
+
+func publishDecisionPolicy(target string, projection freezeEvidence, review decisionReview, files decisionPolicyFiles,
+	executable decisionPolicyExecutable,
+) (json.RawMessage, error) {
 	prepared, entry, controls, err := prepareDecisionTarget(projection, review.Policy)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	request, err := readDecisionFile(*requestPath, decisionDocumentLimit)
+	request, err := readDecisionFile(files.Request, decisionDocumentLimit)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := verifyDecisionRequest(request, prepared, entry, review); err != nil {
-		return err
+		return nil, err
 	}
-	constraints, err := readDecisionFile(*constraintsPath, decisionDocumentLimit)
+	constraints, err := readDecisionFile(files.Constraints, decisionDocumentLimit)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	staged, err := os.MkdirTemp(filepath.Dir(target), ".decision-policy-*")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.RemoveAll(staged)
-	trainingPath, index, err := stageDecisionTraining(*indexPath, filepath.Join(staged, "training"), entry, controls, review.History)
+	trainingPath, index, err := stageDecisionTraining(files.TrainingIndex, filepath.Join(staged, "training"), entry, controls, review.History)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stagedConstraints := filepath.Join(staged, "constraints.json")
 	if err := os.WriteFile(stagedConstraints, constraints, 0600); err != nil {
-		return err
+		return nil, err
 	}
-	decision, err := runPinnedDecisions(*executable, *executableSHA, request, trainingPath, stagedConstraints)
+	decision, err := runPinnedDecisions(executable.path, executable.sha256, request, trainingPath, stagedConstraints)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	policy, err := assembleDecisionPolicy(review, prepared, entry, controls, request, index, constraints, decision)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	policyBytes, err := json.Marshal(policy)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, file := range []struct {
 		name string
@@ -109,13 +136,16 @@ func runDecisionPolicy(args []string) error {
 		{"request.json", request},
 		{"decision.json", decision},
 		{"policy.json", append(policyBytes, '\n')},
-		{"predictive-decisions.sha256", []byte(*executableSHA + "\n")},
+		{"predictive-decisions.sha256", []byte(executable.sha256 + "\n")},
 	} {
 		if err := os.WriteFile(filepath.Join(staged, file.name), file.data, 0600); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return publishBenchmarkDirectory(staged, target, "decision policy")
+	if err := publishBenchmarkDirectory(staged, target, "decision policy"); err != nil {
+		return nil, err
+	}
+	return policyBytes, nil
 }
 
 func prepareDecisionTarget(projection freezeEvidence, policy reviewedPolicy) (preparedEpisode, splitEpisode, map[string]reviewedControl, error) {

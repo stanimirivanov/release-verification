@@ -260,6 +260,16 @@ func newDecisionPolicyFixture(t *testing.T, binary string) decisionPolicyFixture
 	if fixture.target.ID == "" || len(fixture.target.History) == 0 {
 		t.Fatal("expected a holdout with projected history")
 	}
+	return writeDecisionPolicyFixture(t, fixture, binary, fixtureControlIdentity(t, byID[fixture.target.ID].Archive),
+		func(id string) (fixtureControl, decisionEpisodeFixture) {
+			return fixtureControlIdentity(t, byID[id].Archive), all[id]
+		})
+}
+
+func writeDecisionPolicyFixture(t *testing.T, fixture decisionPolicyFixture, binary string, target fixtureControl,
+	priorControl func(string) (fixtureControl, decisionEpisodeFixture),
+) decisionPolicyFixture {
+	t.Helper()
 	var policy map[string]any
 	for _, row := range fixture.intake.Policies {
 		if row["episode"] == fixture.target.ID {
@@ -267,7 +277,6 @@ func newDecisionPolicyFixture(t *testing.T, binary string) decisionPolicyFixture
 			break
 		}
 	}
-	target := fixtureControlIdentity(t, byID[fixture.target.ID].Archive)
 	identity := target.Eligible[0].RegistrationIdentity
 	argusTarget := "decision-target"
 	manifest := fixtureDigest("reviewed synthetic target manifest")
@@ -293,11 +302,11 @@ func newDecisionPolicyFixture(t *testing.T, binary string) decisionPolicyFixture
 		"tests":        []map[string]any{{"id": candidate, "environment": "ci", "resourceUnits": 1, "coldStartDurationMs": 60, "dependencies": []string{}}},
 	}}})
 	history := map[string]any{}
-	var index []map[string]any
+	index := make([]map[string]any, 0, len(fixture.target.History))
 	for i, id := range fixture.target.History {
-		episode := all[id]
+		control, episode := priorControl(id)
 		name := fmt.Sprintf("training-%d", i+1)
-		obs, digest := fixtureArgusObservation(t, fixtureControlIdentity(t, byID[id].Archive), episode.FeatureCutoff, name)
+		obs, digest := fixtureArgusObservation(t, control, episode.FeatureCutoff, name)
 		writeJSON(t, filepath.Join(dir, name+".json"), obs)
 		index = append(index, map[string]any{"id": name, "observations": []string{name + ".json"}})
 		history[name] = map[string]any{"episode": id, "archiveSHA256": episode.ArchiveSHA256, "observations": map[string]string{
