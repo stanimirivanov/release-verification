@@ -16,16 +16,22 @@ import (
 )
 
 func TestBenchmarkScoresSyntheticFreezeOffline(t *testing.T) {
-	input := makeOfflineScorecardFixture(t)
-	args := offlineScorecardArgs(t, input)
-	want := directScorecard(t, input)
-	for range 2 {
+	var first []byte
+	for run := range 2 {
+		input := makeOfflineScorecardFixture(t)
+		args := offlineScorecardArgs(t, input)
+		want := directScorecard(t, input)
 		var got bytes.Buffer
 		if err := benchmark.Run(args, strings.NewReader(""), &got); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(got.Bytes(), want) {
 			t.Fatal("offline scorecard differs from the native scorecard")
+		}
+		if run == 0 {
+			first = got.Bytes()
+		} else if !bytes.Equal(first, got.Bytes()) {
+			t.Fatal("repeating intake and freeze changed the offline scorecard")
 		}
 	}
 	var result struct {
@@ -34,7 +40,7 @@ func TestBenchmarkScoresSyntheticFreezeOffline(t *testing.T) {
 			QualifiedIndependentPairs []string
 		}
 	}
-	if err := json.Unmarshal(want, &result); err != nil {
+	if err := json.Unmarshal(first, &result); err != nil {
 		t.Fatal(err)
 	}
 	if result.Decision.CompleteHoldoutGroups != 2 || len(result.Decision.QualifiedIndependentPairs) != 2 {
@@ -180,13 +186,22 @@ func makeOfflineScorecardFixture(t *testing.T) map[string]any {
 	for _, row := range projection.PolicyEnrollments {
 		policies = append(policies, fixtureReviewedPolicy(row.Episode, row.Enrollment))
 	}
-	executable := filepath.Join(t.TempDir(), "scheduler")
-	script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^TestOfflineScorecardSchedulerFixture$ -- scheduler\n", os.Args[0])
-	if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
+	executable, pinned := os.LookupEnv("RV_ARGUS_ORDERED_SCHEDULE")
+	revision := reviewedSchedulerRevision
+	if !pinned {
+		revision = fixtureProducerRevision
+		executable = filepath.Join(t.TempDir(), "scheduler")
+		script := fmt.Sprintf("#!/bin/sh\nexec %q -test.run=^TestOfflineScorecardSchedulerFixture$ -- scheduler\n", os.Args[0])
+		if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	binary, err := os.ReadFile(executable)
+	if err != nil {
 		t.Fatal(err)
 	}
-	scheduler := map[string]any{"executable": executable, "sha256": fixtureDigest(script),
-		"producerRevision": fixtureProducerRevision, "timeoutMilliseconds": 2000,
+	scheduler := map[string]any{"executable": executable, "sha256": fixtureDigest(string(binary)),
+		"producerRevision": revision, "timeoutMilliseconds": 2000,
 		"requestVersion": "argus.dev/predictive-ordered-schedule-request/v1", "responseVersion": "argus.dev/predictive-ordered-schedule/v1"}
 	args, out := freezeIntakeArgs(t, batch.FreezeEvidence, policies, scheduler)
 	if err := benchmark.Run(args, strings.NewReader(""), &bytes.Buffer{}); err != nil {

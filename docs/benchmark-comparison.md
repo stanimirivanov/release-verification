@@ -89,12 +89,35 @@ go build -o ./rv ./cmd/rv
 
 The handoff uses the native scorecard to check the retained digest and evidence pins, replay frozen schedules, and write the report to stdout. Use an empty array when no archives, costs, or reviews are available. The scorecard reports missing evidence and applies the same advancement gate. Scoring uses retained files and needs no scheduler or provider process.
 
-Run the fixture on Linux to reproduce the handoff from two synthetic pairs, compare both runs byte for byte with the native scorecard, and verify the evidence rejection and incomplete-report cases. The fixture uses a local scheduler test double for the freeze step.
+Run the fixture on Linux to reproduce the handoff from two synthetic pairs, compare both runs byte for byte with the native scorecard, and verify the evidence rejection and incomplete-report cases. The fixture defaults to a local scheduler test double for the freeze step.
 
 ```sh
 go test -count=1 ./internal/benchmark \
   -run '^(TestBenchmarkScoresSyntheticFreezeOffline|TestBenchmarkRejectsMismatchedOfflineScorecardEvidence|TestBenchmarkReportsIncompleteOfflineScorecardEvidence)$'
 ```
+
+### Run the pinned-scheduler CI check locally
+
+The **Synthetic intake-to-scorecard** CI job builds and runs the reviewed Argus scheduler for the freeze step. To repeat the job on Linux, use a clean checkout of [Argus revision `34c87e39e546a3d5a6718b17862bae36c4f33878`](https://github.com/stanimirivanov/argus/commit/34c87e39e546a3d5a6718b17862bae36c4f33878) and run these commands from the Release Verification root. The scheduler build uses the Go version declared by that Argus revision. The check runs under the Go version declared by Release Verification.
+
+```sh
+set -eu
+argus_checkout=/absolute/path/to/reviewed-argus
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+scheduler="$work/predictive-ordered-schedule"
+(
+  cd "$argus_checkout"
+  test "$(git rev-parse HEAD)" = "34c87e39e546a3d5a6718b17862bae36c4f33878"
+  CGO_ENABLED=0 GOTOOLCHAIN=go1.26.11 go build -mod=readonly -buildvcs=true \
+    -trimpath -o "$scheduler" ./cmd/predictive-ordered-schedule
+)
+CGO_ENABLED=0 GOTOOLCHAIN=go1.27.4 python3 -B scripts/check-synthetic-scorecard.py "$scheduler"
+```
+
+The check verifies the executable's build information and passes the binary to the fixture. The freeze validates the binary's SHA-256. The fixture runs intake and freeze twice, compares the scorecards byte for byte with each other and direct native scoring, and exercises the evidence rejection and incomplete-report cases. Every expected test and subtest must pass. Test execution uses only local synthetic evidence.
+
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing scheduler, a skipped subtest even when Go exits successfully, and an expected subtest that never ran.
 
 ## Regenerate the held-out scorecard
 
