@@ -12,6 +12,9 @@ import unittest
 SCRIPT = Path(__file__).with_name("check-synthetic-scorecard.py")
 REVISION = "34c87e39e546a3d5a6718b17862bae36c4f33878"
 MISMATCH = "TestBenchmarkRejectsMismatchedOfflineScorecardEvidence"
+LATE_HISTORY = "TestBenchmarkRejectsLateArgusDecisionHistory"
+DECISION_MISMATCH = "TestBenchmarkRejectsMismatchedArgusDecisionPolicy"
+OUTPUT_LIMIT = "TestDecisionOutputCopyEnforcesLimit"
 EXPECTED = [
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH,
@@ -19,6 +22,16 @@ EXPECTED = [
     *(f"{MISMATCH}/{case}" for case in (
         "freeze", "retained_digest", "unsealed_split", "mismatched_split", "archive", "paid_costs",
     )),
+    "TestBenchmarkBuildsSyntheticArgusDecisionPolicy",
+    LATE_HISTORY,
+    f"{LATE_HISTORY}/0s",
+    f"{LATE_HISTORY}/1s",
+    DECISION_MISMATCH,
+    f"{DECISION_MISMATCH}/candidate",
+    f"{DECISION_MISMATCH}/manifest",
+    "TestBenchmarkRejectsUnsealedArgusDecisionInputs",
+    "TestBenchmarkRejectsUnpinnedArgusDecisions",
+    OUTPUT_LIMIT,
 ]
 
 
@@ -28,68 +41,94 @@ class SyntheticScorecardCITest(unittest.TestCase):
         self.addCleanup(work.cleanup)
         self.root = Path(work.name)
         self.scheduler = self.root / "scheduler"
+        self.decisions = self.root / "decisions"
 
     def check(self, **env):
         return subprocess.run(
-            [sys.executable, "-B", SCRIPT, self.scheduler],
+            [sys.executable, "-B", SCRIPT, self.scheduler, self.decisions],
             env={**os.environ, **env}, capture_output=True, text=True, check=False,
         )
 
-    def check_test_results(self, events, revision=REVISION, exit_code=0):
-        self.scheduler.touch()
-        self.scheduler.chmod(0o700)
+    def check_test_results(self, events, *, scheduler_revision=REVISION, decisions_revision=REVISION,
+                           build_decisions=True, exit_code=0):
+        binaries = (self.scheduler, self.decisions) if build_decisions else (self.scheduler,)
+        for binary in binaries:
+            binary.touch()
+            binary.chmod(0o700)
         go = self.root / "go"
         go.write_text(
             "#!/bin/sh\n"
             'case "$1" in\n'
-            'version) printf "%s\n" "$SCHEDULER_BUILD_INFO" ;;\n'
+            'version) case "$4" in\n'
+            '  "$EXPECTED_SCHEDULER") printf "%s\n" "$SCHEDULER_BUILD_INFO" ;;\n'
+            '  "$EXPECTED_DECISIONS") printf "%s\n" "$DECISIONS_BUILD_INFO" ;;\n'
+            '  *) exit 99 ;;\n'
+            '  esac ;;\n'
             'test) test "$RV_ARGUS_ORDERED_SCHEDULE" = "$EXPECTED_SCHEDULER" || exit 99; '
+            'test "$RV_ARGUS_PREDICTIVE_DECISIONS" = "$EXPECTED_DECISIONS" || exit 99; '
             'printf "%s\n" "$GO_TEST_EVENTS"; exit "$GO_TEST_STATUS" ;;\n'
             '*) exit 99 ;;\n'
             'esac\n'
         )
         go.chmod(0o700)
-        return self.check(
-            PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}",
-            EXPECTED_SCHEDULER=str(self.scheduler),
-            SCHEDULER_BUILD_INFO=json.dumps({
+
+        def build_info(command, revision):
+            return json.dumps({
                 "GoVersion": "go1.26.11",
-                "Path": "github.com/stanimirivanov/argus/cmd/predictive-ordered-schedule",
+                "Path": f"github.com/stanimirivanov/argus/cmd/{command}",
                 "Settings": [
                     {"Key": "vcs.revision", "Value": revision},
                     {"Key": "vcs.modified", "Value": "false"},
                 ],
-            }),
+            })
+
+        return self.check(
+            PATH=f"{self.root}{os.pathsep}{os.environ['PATH']}",
+            EXPECTED_SCHEDULER=str(self.scheduler),
+            EXPECTED_DECISIONS=str(self.decisions),
+            SCHEDULER_BUILD_INFO=build_info("predictive-ordered-schedule", scheduler_revision),
+            DECISIONS_BUILD_INFO=build_info("predictive-decisions", decisions_revision),
             GO_TEST_EVENTS="\n".join(json.dumps(event) for event in events),
             GO_TEST_STATUS=str(exit_code),
         )
 
     def test_skipped_subtest_fails_even_when_go_test_succeeds(self):
-        skipped = f"{MISMATCH}/freeze"
-        events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
-        events.append({"Action": "skip", "Test": skipped})
+        for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s"):
+            with self.subTest(skipped=skipped):
+                events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
+                events.append({"Action": "skip", "Test": skipped})
 
-        result = self.check_test_results(events)
+                result = self.check_test_results(events)
 
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"skipped: {skipped}", result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"skipped: {skipped}", result.stderr)
 
-    def test_missing_expected_subtest_fails_even_when_go_test_succeeds(self):
-        missing = f"{MISMATCH}/paid_costs"
-        events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
+    def test_missing_expected_result_fails_even_when_go_test_succeeds(self):
+        for missing in (f"{MISMATCH}/paid_costs", f"{DECISION_MISMATCH}/candidate", OUTPUT_LIMIT):
+            with self.subTest(missing=missing):
+                events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 
-        result = self.check_test_results(events)
+                result = self.check_test_results(events)
 
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"expected tests did not pass: {missing}", result.stderr)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"expected tests did not pass: {missing}", result.stderr)
 
-    def test_wrong_scheduler_revision_fails_before_testing(self):
+    def test_both_pinned_binaries_and_all_results_pass(self):
         events = [{"Action": "pass", "Test": test} for test in EXPECTED]
 
-        result = self.check_test_results(events, revision="0" * 40)
+        result = self.check_test_results(events)
 
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(f"build from Argus {REVISION}", result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_wrong_binary_revision_fails_before_testing(self):
+        events = [{"Action": "pass", "Test": test} for test in EXPECTED]
+        for command, revision in (("predictive-ordered-schedule", "scheduler_revision"),
+                                  ("predictive-decisions", "decisions_revision")):
+            with self.subTest(command=command):
+                result = self.check_test_results(events, **{revision: "0" * 40})
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f"{command} must be a clean Go 1.26.11 build from Argus {REVISION}", result.stderr)
 
     def test_go_test_failure_fails_the_check(self):
         events = [{"Action": "pass", "Test": test} for test in EXPECTED]
@@ -102,7 +141,13 @@ class SyntheticScorecardCITest(unittest.TestCase):
     def test_missing_scheduler_fails_before_testing(self):
         result = self.check()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("scheduler must be a local executable", result.stderr)
+        self.assertIn("predictive-ordered-schedule must be a local executable", result.stderr)
+
+    def test_missing_decisions_binary_fails_before_testing(self):
+        result = self.check_test_results([], build_decisions=False)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("predictive-decisions must be a local executable", result.stderr)
 
 
 if __name__ == "__main__":
