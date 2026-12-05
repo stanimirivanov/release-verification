@@ -135,7 +135,7 @@ The fixture exercises all four arms on five complete synthetic PR groups. Its ca
 
 ## Score a synthetic freeze offline
 
-Use the outputs of [the synthetic intake-to-freeze handoff](benchmark-intake.md#freeze-a-synthetic-intake-projection-offline) and the original sealed split from the same intake projection. Keep the freeze digest file separately from the freeze artifact and use the retained digest when scoring.
+Use the outputs of [the synthetic intake-to-freeze handoff](benchmark-intake.md#freeze-a-synthetic-intake-projection-offline) and the original sealed split from the same intake projection. Keep the freeze digest file separately from the freeze artifact and use the retained digest when scoring. Use the [post-freeze extractor](benchmark-intake.md#extract-synthetic-holdout-evidence-after-freeze) to prepare the holdout inputs from a private synthetic intake result.
 
 | File | Contents |
 | --- | --- |

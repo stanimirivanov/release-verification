@@ -92,24 +92,32 @@ func writeScorecard(input scorecardInput, out io.Writer) error {
 	return json.NewEncoder(out).Encode(result)
 }
 
-func buildScorecard(input scorecardInput) (scorecard, error) {
-	frozen, err := readComparisonFreeze(input.Freeze, input.FreezeSHA256)
+func readScorecardFreeze(freeze json.RawMessage, digest string, split splitManifest) (frozenComparison, error) {
+	frozen, err := readComparisonFreeze(freeze, digest)
 	if err != nil {
-		return scorecard{}, err
+		return frozenComparison{}, err
 	}
-	splitSHA, err := jsonDigest(input.Split)
+	splitSHA, err := jsonDigest(split)
 	if err != nil {
-		return scorecard{}, err
+		return frozenComparison{}, err
 	}
 	if splitSHA != frozen.SplitSHA256 {
-		return scorecard{}, errors.New("scorecard split does not match the pinned split")
+		return frozenComparison{}, errors.New("scorecard split does not match the pinned split")
 	}
 	if !reflect.DeepEqual(frozen.Decision, benchmarkDecisionRule()) ||
 		frozen.PrimaryCapPercent != 50 || !slices.Equal(frozen.SensitivityCapPercents, []int{25, 75}) {
-		return scorecard{}, errors.New("unsupported frozen scorecard decision rule or caps")
+		return frozenComparison{}, errors.New("unsupported frozen scorecard decision rule or caps")
 	}
 	if len(frozen.Cohorts) != 1 || frozen.Cohorts[0].Cohort != "natural" || !slices.Contains(armNames[:3], frozen.Cohorts[0].Comparator) {
-		return scorecard{}, errors.New("expected a frozen natural cohort and deterministic comparator")
+		return frozenComparison{}, errors.New("expected a frozen natural cohort and deterministic comparator")
+	}
+	return frozen, nil
+}
+
+func buildScorecard(input scorecardInput) (scorecard, error) {
+	frozen, err := readScorecardFreeze(input.Freeze, input.FreezeSHA256, input.Split)
+	if err != nil {
+		return scorecard{}, err
 	}
 	cohort := frozen.Cohorts[0]
 	index, err := indexSplit(input.Split)
@@ -124,7 +132,7 @@ func buildScorecard(input scorecardInput) (scorecard, error) {
 	if err != nil {
 		return scorecard{}, err
 	}
-	result := scorecard{Version: 1, FreezeSHA256: input.FreezeSHA256, SplitSHA256: splitSHA, Comparator: cohort.Comparator,
+	result := scorecard{Version: 1, FreezeSHA256: input.FreezeSHA256, SplitSHA256: frozen.SplitSHA256, Comparator: cohort.Comparator,
 		Excluded: []group{}, Episodes: []scoredEpisode{}, Caps: map[string]scorecardCap{}}
 	pairs := map[string]bool{}
 	for _, group := range input.Split.Groups {
@@ -272,15 +280,8 @@ func scorecardEpisode(freezeSHA string, plan scoredPlan, cohort cohortPlan, e sp
 		row.EvidenceGaps = append(row.EvidenceGaps, "paid holdout cost evidence missing")
 	}
 	if haveArchive {
-		reviewed, err := reviewArchive(archive)
-		if err != nil {
+		if err := validateScorecardArchive(archive, e); err != nil {
 			return row, err
-		}
-		if reviewed.ArchiveSHA256 != e.ArchiveSHA256 || reviewed.EnrollmentSHA256 != e.EnrollmentSHA256 ||
-			reviewed.Cohort != e.Cohort || !reviewed.FeatureCutoff.Equal(e.FeatureCutoff) ||
-			reviewed.CompletedAt == nil || (e.CompletedAt != nil && !reviewed.CompletedAt.Equal(*e.CompletedAt)) || len(reviewed.Exclusions) != 0 ||
-			!slices.Equal(reviewed.Pairs, e.Pairs) {
-			return row, errors.New("control evidence does not match the pinned holdout archive")
 		}
 		for _, check := range archive.Checks {
 			reg := p.assertions[check.Identity]
@@ -310,6 +311,20 @@ func scorecardEpisode(freezeSHA string, plan scoredPlan, cohort cohortPlan, e sp
 		}
 	}
 	return row, nil
+}
+
+func validateScorecardArchive(archive archive, e splitEpisode) error {
+	reviewed, err := reviewArchive(archive)
+	if err != nil {
+		return err
+	}
+	if reviewed.ArchiveSHA256 != e.ArchiveSHA256 || reviewed.EnrollmentSHA256 != e.EnrollmentSHA256 ||
+		reviewed.Cohort != e.Cohort || !reviewed.FeatureCutoff.Equal(e.FeatureCutoff) ||
+		reviewed.CompletedAt == nil || (e.CompletedAt != nil && !reviewed.CompletedAt.Equal(*e.CompletedAt)) || len(reviewed.Exclusions) != 0 ||
+		!slices.Equal(reviewed.Pairs, e.Pairs) {
+		return errors.New("control evidence does not match the pinned holdout archive")
+	}
+	return nil
 }
 
 func validateIndependentPairs(input []reviewedPair, pairs map[string]bool) ([]reviewedPair, error) {
