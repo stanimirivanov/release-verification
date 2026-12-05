@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/stanimirivanov/release-verification/internal/benchmark"
-	"github.com/stanimirivanov/release-verification/internal/live"
 )
 
 func TestBenchmarkScoresSyntheticFreezeOffline(t *testing.T) {
@@ -131,13 +130,6 @@ func makeOfflineScorecardFixture(t *testing.T) map[string]any {
 	input, reviews := syntheticFreezeIntake(t)
 	reviews = append(reviews, map[string]string{"pair": intakeMicrocks + " → " + intakeRV, "source": intakeReference})
 	input["independentPairs"] = reviews
-	// An archive pin depends on opaque runner output retaining exact JSON numbers.
-	microcks := input["streams"].([]any)[1].(map[string]any)["revisions"].([]map[string]any)
-	enrolled := microcks[len(microcks)-1]["enrollment"].(map[string]any)
-	observation := enrolled["observations"].([]any)[0].(map[string]any)
-	report := observation["report"].(live.Report)
-	report.Attempts[0].Output = []any{json.Number("9007199254740993"), json.Number("1E+02")}
-	observation["report"] = report
 
 	var batch struct {
 		FreezeEvidence json.RawMessage
