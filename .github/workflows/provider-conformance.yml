@@ -49,6 +49,46 @@ jobs:
           RV_INTAKE_CLI: ${{ runner.temp }}/rv-reviewed-intake
         run: python3 -B scripts/test_synthetic_intake.py
 
+  synthetic-scorecard:
+    name: Synthetic intake-to-scorecard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      REVIEWED_ARGUS_REVISION: 34c87e39e546a3d5a6718b17862bae36c4f33878
+      GOTOOLCHAIN: local
+    steps:
+      - name: Check out Release Verification
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: release-verification
+          persist-credentials: false
+      - name: Check out the reviewed Argus scheduler
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: stanimirivanov/argus
+          ref: ${{ env.REVIEWED_ARGUS_REVISION }}
+          path: reviewed-argus
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: reviewed-argus/go.mod
+          cache-dependency-path: reviewed-argus/go.sum
+      - name: Build the reviewed Argus scheduler
+        working-directory: reviewed-argus
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVIEWED_ARGUS_REVISION"
+          go build -mod=readonly -buildvcs=true -trimpath -o "$RUNNER_TEMP/predictive-ordered-schedule" ./cmd/predictive-ordered-schedule
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: release-verification/go.mod
+          cache-dependency-path: release-verification/go.sum
+      - name: Run every synthetic intake-to-scorecard test
+        working-directory: release-verification
+        run: python3 -B scripts/check-synthetic-scorecard.py "$RUNNER_TEMP/predictive-ordered-schedule"
+
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
