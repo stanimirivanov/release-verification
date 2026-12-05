@@ -12,6 +12,7 @@ REVIEWED_ARGUS_REVISION = "34c87e39e546a3d5a6718b17862bae36c4f33878"
 MISMATCH_TEST = "TestBenchmarkRejectsMismatchedOfflineScorecardEvidence"
 LATE_HISTORY_TEST = "TestBenchmarkRejectsLateArgusDecisionHistory"
 DECISION_MISMATCH_TEST = "TestBenchmarkRejectsMismatchedArgusDecisionPolicy"
+BATCH_REJECT_TEST = "TestBenchmarkRejectsInvalidDecisionPolicyBatch"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
@@ -22,6 +23,8 @@ TESTS = (
     DECISION_MISMATCH_TEST,
     "TestBenchmarkRejectsUnsealedArgusDecisionInputs",
     "TestBenchmarkRejectsUnpinnedArgusDecisions",
+    "TestBenchmarkBuildsSyntheticDecisionPolicyBatch",
+    BATCH_REJECT_TEST,
     "TestDecisionOutputCopyEnforcesLimit",
 )
 EXPECTED = set(TESTS) | {
@@ -30,6 +33,7 @@ EXPECTED = set(TESTS) | {
         (MISMATCH_TEST, ("freeze", "retained_digest", "unsealed_split", "mismatched_split", "archive", "paid_costs")),
         (LATE_HISTORY_TEST, ("0s", "1s")),
         (DECISION_MISMATCH_TEST, ("candidate", "manifest")),
+        (BATCH_REJECT_TEST, ("empty", "missing", "duplicate", "unrelated", "swapped_history")),
     )
     for case in cases
 }
