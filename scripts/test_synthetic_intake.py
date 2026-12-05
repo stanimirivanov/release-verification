@@ -181,4 +181,10 @@ class SyntheticIntakeTest(unittest.TestCase):
 if __name__ == "__main__":
     if not RV or not Path(RV).is_file() or not os.access(RV, os.X_OK):
         sys.exit("RV_INTAKE_CLI must point to an executable reviewed intake binary")
-    unittest.main(verbosity=2)
+
+    result = unittest.main(verbosity=2, exit=False).result
+    if result.skipped:
+        sys.exit(f"Synthetic intake rehearsal skipped {len(result.skipped)} test(s)")
+    if result.testsRun == 0:
+        sys.exit("No synthetic intake rehearsal tests ran")
+    sys.exit(0 if result.wasSuccessful() else 1)
