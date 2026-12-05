@@ -84,7 +84,7 @@ type archive struct {
 }
 
 func Run(args []string, in io.Reader, out io.Writer) error {
-	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|freeze-intake|decision-policy|decision-policy-batch|replay|scorecard|scorecard-offline|extract-holdout"
+	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|extract-freeze-projection|freeze-intake|decision-policy|decision-policy-batch|replay|scorecard|scorecard-offline|extract-holdout"
 	if len(args) > 0 && args[0] == "freeze-intake" {
 		return runFreezeIntake(args[1:])
 	}
@@ -106,6 +106,8 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	switch args[0] {
 	case "intake":
 		return runIntake(in, out)
+	case "extract-freeze-projection":
+		return runExtractFreezeProjection(in, out)
 	case "import-costs":
 		return runCostImport(in, out)
 	case "archive":

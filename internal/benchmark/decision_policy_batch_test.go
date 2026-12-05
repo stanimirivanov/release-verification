@@ -111,13 +111,14 @@ type decisionBatchFixture struct {
 	rows          []map[string]string
 	episodes      []decisionPolicyFixture
 	projection    json.RawMessage
+	private       json.RawMessage
 }
 
 func newDecisionBatchFixture(t *testing.T, binary string) decisionBatchFixture {
 	t.Helper()
 	intake := makeFreezeIntakeFixture(t)
 	dir := t.TempDir()
-	fixture := decisionBatchFixture{projection: intake.Projection, manifest: filepath.Join(dir, "manifest.json"), out: filepath.Join(dir, "batch")}
+	fixture := decisionBatchFixture{projection: intake.Projection, private: intake.Private, manifest: filepath.Join(dir, "manifest.json"), out: filepath.Join(dir, "batch")}
 	var projected struct {
 		Split             json.RawMessage
 		Archives          []json.RawMessage
