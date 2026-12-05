@@ -509,16 +509,10 @@ func syntheticFreezeIntake(t *testing.T) (map[string]any, []map[string]string) {
 		perfeng = append(perfeng, intakeFixture(t, intakePerfeng, intakeArgus, i, 18+2*i, "historical", true))
 		microcks = append(microcks, intakeFixture(t, intakeMicrocks, intakeRV, i, 19+2*i, "prospective", true))
 	}
-	// Preserve the original JSON number tokens in an eligible historical control.
-	historical := perfeng[0]["enrollment"].(map[string]any)
-	observation := historical["observations"].([]any)[0].(map[string]any)
-	report := observation["report"].(live.Report)
-	for i, attempt := range report.Attempts {
-		if attempt.Side == "baseline" {
-			report.Attempts[i].Output = []any{json.Number("9007199254740993"), json.Number("1e1"), json.Number("1E+02")}
-		}
-	}
-	observation["report"] = report
+	// Archive pins preserve the original JSON number tokens for historical and held-out controls.
+	numbers := []any{json.Number("9007199254740993"), json.Number("1e1"), json.Number("1E+02")}
+	setFixtureBaselineOutput(perfeng[0], numbers)
+	setFixtureBaselineOutput(microcks[len(microcks)-1], numbers)
 	perfeng[0]["enrollment"].(map[string]any)["completedAt"] = "2026-01-24T00:00:00Z"
 	pair := intakePerfeng + " → " + intakeArgus
 	reviews := []map[string]string{{"pair": pair, "source": intakeReference}}
@@ -526,6 +520,18 @@ func syntheticFreezeIntake(t *testing.T) (map[string]any, []map[string]string) {
 		intakeStream(t, intakePerfeng, intakeArgus, perfeng...), intakeStream(t, intakeMicrocks, intakeRV, microcks...),
 	}}
 	return input, reviews
+}
+
+func setFixtureBaselineOutput(revision map[string]any, output any) {
+	enrollment := revision["enrollment"].(map[string]any)
+	observation := enrollment["observations"].([]any)[0].(map[string]any)
+	report := observation["report"].(live.Report)
+	for i, attempt := range report.Attempts {
+		if attempt.Side == "baseline" {
+			report.Attempts[i].Output = output
+		}
+	}
+	observation["report"] = report
 }
 
 func TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels(t *testing.T) {

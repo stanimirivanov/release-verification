@@ -2,11 +2,15 @@
 package benchmark
 
 import (
+	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -80,9 +84,12 @@ type archive struct {
 }
 
 func Run(args []string, in io.Reader, out io.Writer) error {
-	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|freeze-intake|replay|scorecard"
+	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|freeze-intake|replay|scorecard|scorecard-offline"
 	if len(args) > 0 && args[0] == "freeze-intake" {
 		return runFreezeIntake(args[1:])
+	}
+	if len(args) > 0 && args[0] == "scorecard-offline" {
+		return runScorecardOffline(args[1:], out)
 	}
 	if len(args) != 1 {
 		return errors.New(usage)
@@ -142,6 +149,20 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 	default:
 		return errors.New(usage)
 	}
+}
+
+func readBenchmarkFile(path string, value any) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// Native archive digests include the original number tokens of opaque runner outputs.
+	numbers := jsonv2.WithUnmarshalers(jsonv2.UnmarshalFunc(func(data []byte, target *any) error {
+		return decode(bytes.NewReader(data), target)
+	}))
+	return jsonv2.UnmarshalRead(file, value, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true),
+		jsonv2.MatchCaseInsensitiveNames(false), jsontext.AllowDuplicateNames(false), numbers)
 }
 
 func decode(in io.Reader, value any) error {

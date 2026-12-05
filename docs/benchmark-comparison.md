@@ -62,6 +62,40 @@ RV_ARGUS_ORDERED_SCHEDULE=/absolute/path/to/predictive-ordered-schedule \
 
 The fixture exercises all four arms on five complete synthetic PR groups. Its calibration median is 985 ms and its caps are 246, 492, and 738 ms. It rebuilds the split after changing a holdout finding and the paid attempt runtimes and checks that the arm schedules are identical. It verifies required prerequisites, stable orders, actual completion cutoff, required overrun, a 100 ms + 100 ms paired projection in every arm, learned order, model outage, and full-control fallback.
 
+## Score a synthetic freeze offline
+
+Use the outputs of [the synthetic intake-to-freeze handoff](benchmark-intake.md#freeze-a-synthetic-intake-projection-offline) and the original sealed split from the same intake projection. Keep the freeze digest file separately from the freeze artifact and use the retained digest when scoring.
+
+| File | Contents |
+| --- | --- |
+| `freeze.json` | Native freeze output. |
+| `freeze.sha256` | The separately retained lowercase SHA-256 from the freeze handoff. |
+| `split.json` | The original `split` object from the sealed intake projection. |
+| `holdout-archives.json` | A JSON array of synthetic held-out paired-control archives. |
+| `holdout-costs.json` | A JSON array of synthetic held-out paid-cost reports. |
+| `independent-pairs.json` | A JSON array of synthetic pair-review records with `pair` and `source` fields. |
+
+Build `rv` from this checkout and run the handoff with local synthetic files.
+
+```sh
+set -eu
+umask 077
+go build -o ./rv ./cmd/rv
+./rv benchmark scorecard-offline \
+  --freeze freeze-run/freeze.json --freeze-sha256 retained/freeze.sha256 \
+  --split split.json --archives holdout-archives.json --costs holdout-costs.json \
+  --independent-pairs independent-pairs.json > scorecard.json
+```
+
+The handoff uses the native scorecard to check the retained digest and evidence pins, replay frozen schedules, and write the report to stdout. Use an empty array when no archives, costs, or reviews are available. The scorecard reports missing evidence and applies the same advancement gate. Scoring uses retained files and needs no scheduler or provider process.
+
+Run the fixture on Linux to reproduce the handoff from two synthetic pairs, compare both runs byte for byte with the native scorecard, and verify the evidence rejection and incomplete-report cases. The fixture uses a local scheduler test double for the freeze step.
+
+```sh
+go test -count=1 ./internal/benchmark \
+  -run '^(TestBenchmarkScoresSyntheticFreezeOffline|TestBenchmarkRejectsMismatchedOfflineScorecardEvidence|TestBenchmarkReportsIncompleteOfflineScorecardEvidence)$'
+```
+
 ## Regenerate the held-out scorecard
 
 Retain the freeze and its independently recorded digest, the matching split,

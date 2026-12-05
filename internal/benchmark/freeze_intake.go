@@ -3,9 +3,6 @@ package benchmark
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -35,15 +32,15 @@ func runFreezeIntake(args []string) error {
 	}
 
 	var projection freezeEvidence
-	if err := readFreezeIntakeFile(*projectionPath, &projection); err != nil {
+	if err := readBenchmarkFile(*projectionPath, &projection); err != nil {
 		return fmt.Errorf("invalid intake projection: %w", err)
 	}
 	var policies []reviewedPolicy
-	if err := readFreezeIntakeFile(*policyPath, &policies); err != nil {
+	if err := readBenchmarkFile(*policyPath, &policies); err != nil {
 		return fmt.Errorf("invalid reviewed policies: %w", err)
 	}
 	var config schedulerConfig
-	if err := readFreezeIntakeFile(*schedulerPath, &config); err != nil {
+	if err := readBenchmarkFile(*schedulerPath, &config); err != nil {
 		return fmt.Errorf("invalid scheduler declaration: %w", err)
 	}
 	input, err := assembleIntakeFreeze(projection, policies, config)
@@ -60,20 +57,6 @@ func runFreezeIntake(args []string) error {
 		return err
 	}
 	return publishIntakeFreeze(target, result.Bytes())
-}
-
-func readFreezeIntakeFile(path string, value any) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	// Native archive digests include the original number tokens of opaque runner outputs.
-	numbers := jsonv2.WithUnmarshalers(jsonv2.UnmarshalFunc(func(data []byte, target *any) error {
-		return decode(bytes.NewReader(data), target)
-	}))
-	return jsonv2.UnmarshalRead(file, value, json.DefaultOptionsV1(), jsonv2.RejectUnknownMembers(true),
-		jsonv2.MatchCaseInsensitiveNames(false), jsontext.AllowDuplicateNames(false), numbers)
 }
 
 func assembleIntakeFreeze(projection freezeEvidence, policies []reviewedPolicy, config schedulerConfig) (freezeInput, error) {

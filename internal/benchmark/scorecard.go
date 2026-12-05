@@ -81,6 +81,10 @@ func runScorecard(in io.Reader, out io.Writer) error {
 	if err := decode(in, &input); err != nil {
 		return err
 	}
+	return writeScorecard(input, out)
+}
+
+func writeScorecard(input scorecardInput, out io.Writer) error {
 	result, err := buildScorecard(input)
 	if err != nil {
 		return err
