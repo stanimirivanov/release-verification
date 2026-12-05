@@ -509,13 +509,13 @@ func syntheticFreezeIntake(t *testing.T) (map[string]any, []map[string]string) {
 		perfeng = append(perfeng, intakeFixture(t, intakePerfeng, intakeArgus, i, 18+2*i, "historical", true))
 		microcks = append(microcks, intakeFixture(t, intakeMicrocks, intakeRV, i, 19+2*i, "prospective", true))
 	}
-	// Preserve the original JSON number token in an eligible historical control.
+	// Preserve the original JSON number tokens in an eligible historical control.
 	historical := perfeng[0]["enrollment"].(map[string]any)
 	observation := historical["observations"].([]any)[0].(map[string]any)
 	report := observation["report"].(live.Report)
 	for i, attempt := range report.Attempts {
 		if attempt.Side == "baseline" {
-			report.Attempts[i].Output = json.Number("9007199254740993")
+			report.Attempts[i].Output = []any{json.Number("9007199254740993"), json.Number("1e1"), json.Number("1E+02")}
 		}
 	}
 	observation["report"] = report

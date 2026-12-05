@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -88,6 +89,12 @@ func TestBenchmarkFreezesSyntheticIntakeWithPinnedLocalScheduler(t *testing.T) {
 	}
 	args, out := freezeIntakeArgs(t, fixture.Projection, fixture.Policies, scheduler)
 	err := benchmark.Run(args, strings.NewReader(""), io.Discard)
+	if runtime.GOOS != "linux" {
+		if err == nil || !strings.Contains(err.Error(), "publishing an intake freeze requires Linux") {
+			t.Fatalf("expected Linux support to be checked before scheduler validation: %v", err)
+		}
+		return
+	}
 	if binary == "" {
 		if err == nil || !strings.Contains(err.Error(), "scheduler needs a pinned Argus") {
 			t.Fatalf("the sealed synthetic projection did not reach native scheduler validation: %v", err)
@@ -126,15 +133,42 @@ func TestBenchmarkFreezesSyntheticIntakeWithPinnedLocalScheduler(t *testing.T) {
 			t.Fatalf("%s changed on repeat: %v", name, err)
 		}
 	}
-	occupied := out + "-existing"
-	if err := os.Mkdir(occupied, 0700); err != nil {
+}
+
+func TestBenchmarkRejectsUnavailableFreezeDestinationBeforeScheduling(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("publishing an intake freeze requires Linux")
+	}
+	fixture := makeFreezeIntakeFixture(t)
+	args, out := freezeIntakeArgs(t, fixture.Projection, fixture.Policies, map[string]any{})
+	if err := os.Mkdir(out, 0700); err != nil {
 		t.Fatal(err)
 	}
-	args[len(args)-1] = occupied
-	if err := benchmark.Run(args, strings.NewReader(""), io.Discard); err == nil || !errors.Is(err, os.ErrExist) {
-		t.Fatalf("expected the handoff to preserve the existing directory: %v", err)
+	regularFile := filepath.Join(filepath.Dir(out), "file")
+	if err := os.WriteFile(regularFile, []byte("occupied"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(occupied)
+	danglingLink := filepath.Join(filepath.Dir(out), "dangling-link")
+	if err := os.Symlink("missing", danglingLink); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, target string
+		want         error
+	}{
+		{"occupied directory", out, os.ErrExist},
+		{"occupied symlink", danglingLink, os.ErrExist},
+		{"missing parent", filepath.Join(out, "missing", "result"), os.ErrNotExist},
+		{"regular file parent", filepath.Join(regularFile, "result"), os.ErrInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args[len(args)-1] = tc.target
+			if err := benchmark.Run(args, strings.NewReader(""), io.Discard); !errors.Is(err, tc.want) {
+				t.Fatalf("expected destination error %v before scheduler validation, got %v", tc.want, err)
+			}
+		})
+	}
+	entries, err := os.ReadDir(out)
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("handoff modified the existing directory: %v", err)
 	}
@@ -196,6 +230,9 @@ func TestBenchmarkRejectsUnsealedIntakeEvidenceAndPolicyJoins(t *testing.T) {
 		}},
 		{"holdout split completion time", "holdout completion time", func(in *intakeHandoffFiles) {
 			in.holdoutEpisode["completedAt"] = "2026-01-25T12:00:00Z"
+		}},
+		{"holdout split exclusions", "holdout exclusions", func(in *intakeHandoffFiles) {
+			in.holdoutEpisode["exclusions"] = []string{"assertion failure observed after 87258ms"}
 		}},
 		{"holdout enrollment completion time", "completion time", func(in *intakeHandoffFiles) {
 			in.holdoutEnrollment["completedAt"] = "2026-01-25T12:00:00Z"

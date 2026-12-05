@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 type reviewedPolicy struct {
@@ -50,11 +51,15 @@ func runFreezeIntake(args []string) error {
 		return err
 	}
 
+	target := filepath.Clean(*out)
+	if err := validateIntakeFreezeDestination(target); err != nil {
+		return err
+	}
 	var result bytes.Buffer
 	if err := writeFreeze(input, &result); err != nil {
 		return err
 	}
-	return publishIntakeFreeze(filepath.Clean(*out), result.Bytes())
+	return publishIntakeFreeze(target, result.Bytes())
 }
 
 func readFreezeIntakeFile(path string, value any) error {
@@ -89,6 +94,9 @@ func assembleIntakeFreeze(projection freezeEvidence, policies []reviewedPolicy, 
 				holdouts[episode.ID] = true
 				if episode.CompletedAt != nil {
 					return freezeInput{}, fmt.Errorf("holdout completion time must be sealed for %q", episode.ID)
+				}
+				if len(episode.Exclusions) != 0 {
+					return freezeInput{}, fmt.Errorf("holdout exclusions must be empty for %q", episode.ID)
 				}
 				if !sha256Text(episode.ArchiveSHA256) {
 					return freezeInput{}, fmt.Errorf("expected a pinned holdout archive digest for %q", episode.ID)
@@ -142,6 +150,28 @@ func assembleIntakeFreeze(projection freezeEvidence, policies []reviewedPolicy, 
 		return freezeInput{}, errors.New("reviewed policies include episodes outside the projection")
 	}
 	return input, nil
+}
+
+func validateIntakeFreezeDestination(path string) error {
+	if runtime.GOOS != "linux" {
+		return errors.New("publishing an intake freeze requires Linux")
+	}
+	parent := filepath.Dir(path)
+	info, err := os.Stat(parent)
+	if err != nil {
+		return fmt.Errorf("inspect freeze output parent: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("expected a freeze output parent directory at %q: %w", parent, os.ErrInvalid)
+	}
+	_, err = os.Lstat(path)
+	if err == nil {
+		return &os.PathError{Op: "prepare freeze output", Path: path, Err: os.ErrExist}
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("inspect freeze output: %w", err)
+	}
+	return nil
 }
 
 func publishIntakeFreeze(path string, result []byte) error {
