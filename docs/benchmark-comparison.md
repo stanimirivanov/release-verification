@@ -190,9 +190,11 @@ The check verifies both executables' build information and passes their paths to
 
 The same command runs `TestBenchmarkScoresCalibratedArgusRanking`. Its first held-out episode has 24 completed prior controls, which give Argus 21 calibration examples across three checks. At the 75% cap of 232 ms, the required check and higher-risk optional check fit in 210 ms. Both optional checks fail in the held-out control, and replay credits the higher-risk finding within budget.
 
-The batch tests compare retained policies and evidence with individual runs and pass the batch to native freeze. The verifier requires both batch tests and each rejection subtest (`empty`, `missing`, `duplicate`, `unrelated`, and `swapped_history`). The expanded check requires all 12 tests and 15 subtests.
+The batch tests compare retained policies and evidence with individual runs and pass the batch to native freeze. The verifier requires both batch tests and each rejection subtest (`empty`, `missing`, `duplicate`, `unrelated`, and `swapped_history`).
 
-Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a skipped result even when Go exits successfully, and an expected result that never appeared. The guard tests exercise skipped and missing results for the calibrated ranking and batch cases.
+The [holdout extraction tests](benchmark-intake.md#extract-synthetic-holdout-evidence-after-freeze) compare the extracted scorecard with manual assembly and verify that missing paid costs stay visible. The verifier requires all four extraction tests and each of the ten subtests for bad pins or conflicting evidence. The expanded check requires all 16 tests and 25 subtests.
+
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a skipped result even when Go exits successfully, and an expected result that never appeared. The guard tests exercise skipped and missing results for the calibrated ranking, batch, and holdout extraction cases.
 
 ## Regenerate the held-out scorecard
 
