@@ -84,12 +84,15 @@ type archive struct {
 }
 
 func Run(args []string, in io.Reader, out io.Writer) error {
-	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|freeze-intake|decision-policy|replay|scorecard|scorecard-offline"
+	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|freeze-intake|decision-policy|decision-policy-batch|replay|scorecard|scorecard-offline"
 	if len(args) > 0 && args[0] == "freeze-intake" {
 		return runFreezeIntake(args[1:])
 	}
 	if len(args) > 0 && args[0] == "decision-policy" {
 		return runDecisionPolicy(args[1:])
+	}
+	if len(args) > 0 && args[0] == "decision-policy-batch" {
+		return runDecisionPolicyBatch(args[1:])
 	}
 	if len(args) > 0 && args[0] == "scorecard-offline" {
 		return runScorecardOffline(args[1:], out)

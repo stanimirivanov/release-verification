@@ -74,7 +74,7 @@ argus_checkout=/absolute/path/to/reviewed-argus
   --out decision-run
 ```
 
-The result directory retains `request.json`, the unmodified `decision.json`, the pinned executable digest, and exact copies of the constraints, training index, and indexed observations. `policy.json` is the single reviewed policy for the selected episode with its Argus model evidence and provenance pins. Include that object in the [intake-to-freeze policy array](benchmark-intake.md#freeze-a-synthetic-intake-projection-offline) with a fixture policy for each other episode. Preserve the embedded decision's compact JSON when assembling the array.
+The result directory retains `request.json`, the unmodified `decision.json`, the pinned executable digest, and exact copies of the constraints, training index, and indexed observations. `policy.json` is the single reviewed policy for the selected episode with its Argus model evidence and provenance pins. Use the batch command below to prepare the complete policy array for a sealed projection.
 
 Run the synthetic verification from the Release Verification root. It uses both pinned binaries, compares the retained decision against a direct Argus execution, and verifies that the generated policy reaches native freeze and scorecard. It also checks cutoff and crosswalk failures.
 
@@ -83,6 +83,31 @@ RV_ARGUS_PREDICTIVE_DECISIONS="$RV_ARGUS_PREDICTIVE_DECISIONS" \
 RV_ARGUS_ORDERED_SCHEDULE="$RV_ARGUS_ORDERED_SCHEDULE" \
   go test -count=1 ./internal/benchmark \
   -run '^TestBenchmark(BuildsSyntheticArgusDecisionPolicy|RejectsLateArgusDecisionHistory|RejectsMismatchedArgusDecisionPolicy|RejectsUnsealedArgusDecisionInputs|RejectsUnpinnedArgusDecisions)$'
+```
+
+## Prepare synthetic decision policies in a batch
+
+Use `rv benchmark decision-policy-batch` on Linux with the sealed synthetic intake projection and the pinned `predictive-decisions` binary. The manifest is a JSON array with one record per scheduled calibration or holdout episode. Each record supplies `review`, `request`, `trainingIndex`, and `constraints` paths for the same inputs as the single-episode adapter. Paths may be absolute or relative to the manifest directory. The reviewed policy's `episode` identifies the target. Each separate Argus invocation uses the target's own cutoff and exact eligible history from the projection. Keep held-out outcomes and paid runtimes outside this step.
+
+```sh
+"$RV" benchmark decision-policy-batch --projection freeze-evidence.json \
+  --manifest decision-inputs.json \
+  --predictive-decisions "$RV_ARGUS_PREDICTIVE_DECISIONS" \
+  --executable-sha256 "$(sha256sum "$RV_ARGUS_PREDICTIVE_DECISIONS" | cut -d ' ' -f1)" \
+  --out decision-batch
+"$RV" benchmark freeze-intake --projection freeze-evidence.json \
+  --policies decision-batch/policies.json --scheduler scheduler.json --out freeze-run
+```
+
+Use the [synthetic intake freeze instructions](benchmark-intake.md#freeze-a-synthetic-intake-projection-offline) for the pinned scheduler declaration. The batch publishes `policies.json` in projection order and retains the individual adapter artifacts in `episodes/1`, `episodes/2`, and so on in the same order. Each directory's `policy.json` names the episode. Publication requires a new output directory and succeeds only when every episode has a valid policy. The generated array preserves the embedded decisions for freeze.
+
+From the Release Verification root, use the same two reviewed Argus binaries as the single-episode verification. The tests compare each policy and its evidence against individual runs, freeze the batch with the pinned scheduler, and check that invalid manifests and a mismatched history prevent publication.
+
+```sh
+RV_ARGUS_PREDICTIVE_DECISIONS="$RV_ARGUS_PREDICTIVE_DECISIONS" \
+RV_ARGUS_ORDERED_SCHEDULE="$RV_ARGUS_ORDERED_SCHEDULE" \
+  go test -count=1 ./internal/benchmark \
+  -run '^TestBenchmark(BuildsSyntheticDecisionPolicyBatch|RejectsInvalidDecisionPolicyBatch)$'
 ```
 
 ## Replay realized costs
