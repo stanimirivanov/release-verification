@@ -21,6 +21,20 @@ BATCH_REJECT = "TestBenchmarkRejectsInvalidDecisionPolicyBatch"
 BATCH_SUBTESTS = [
     f"{BATCH_REJECT}/{case}" for case in ("empty", "missing", "duplicate", "unrelated", "swapped_history")
 ]
+HOLDOUT_PINS = "TestBenchmarkChecksHoldoutPinsBeforeReadingPrivateIntake"
+HOLDOUT_CONFLICTS = "TestBenchmarkRejectsConflictingSyntheticHoldoutEvidence"
+HOLDOUT_TESTS = (
+    "TestBenchmarkExtractsSyntheticHoldoutEvidence",
+    "TestBenchmarkRetainsMissingExtractedHoldoutCosts",
+    HOLDOUT_PINS,
+    HOLDOUT_CONFLICTS,
+)
+HOLDOUT_SUBTESTS = [
+    *(f"{HOLDOUT_PINS}/{case}" for case in ("altered_freeze", "altered_digest", "unsealed_split", "mismatched_split")),
+    *(f"{HOLDOUT_CONFLICTS}/{case}" for case in (
+        "owner_intake", "other_intake_split", "swapped_archives", "altered_archive", "swapped_costs", "foreign_cost_source",
+    )),
+]
 EXPECTED = [
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH,
@@ -42,6 +56,8 @@ EXPECTED = [
     BATCH_BUILD,
     BATCH_REJECT,
     *BATCH_SUBTESTS,
+    *HOLDOUT_TESTS,
+    *HOLDOUT_SUBTESTS,
 ]
 
 
@@ -103,7 +119,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
         )
 
     def test_skipped_result_fails_even_when_go_test_succeeds(self):
-        for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s", RANKING, f"{BATCH_REJECT}/swapped_history"):
+        for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s", RANKING,
+                        f"{BATCH_REJECT}/swapped_history", f"{HOLDOUT_PINS}/altered_digest"):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -115,7 +132,7 @@ class SyntheticScorecardCITest(unittest.TestCase):
 
     def test_missing_expected_result_fails_even_when_go_test_succeeds(self):
         for missing in (f"{MISMATCH}/paid_costs", f"{DECISION_MISMATCH}/candidate", OUTPUT_LIMIT, RANKING,
-                        BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS):
+                        BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS, *HOLDOUT_TESTS, *HOLDOUT_SUBTESTS):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 

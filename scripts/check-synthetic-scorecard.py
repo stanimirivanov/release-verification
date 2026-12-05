@@ -13,6 +13,8 @@ MISMATCH_TEST = "TestBenchmarkRejectsMismatchedOfflineScorecardEvidence"
 LATE_HISTORY_TEST = "TestBenchmarkRejectsLateArgusDecisionHistory"
 DECISION_MISMATCH_TEST = "TestBenchmarkRejectsMismatchedArgusDecisionPolicy"
 BATCH_REJECT_TEST = "TestBenchmarkRejectsInvalidDecisionPolicyBatch"
+HOLDOUT_PINS_TEST = "TestBenchmarkChecksHoldoutPinsBeforeReadingPrivateIntake"
+HOLDOUT_CONFLICT_TEST = "TestBenchmarkRejectsConflictingSyntheticHoldoutEvidence"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
@@ -26,6 +28,10 @@ TESTS = (
     "TestBenchmarkBuildsSyntheticDecisionPolicyBatch",
     BATCH_REJECT_TEST,
     "TestDecisionOutputCopyEnforcesLimit",
+    "TestBenchmarkExtractsSyntheticHoldoutEvidence",
+    "TestBenchmarkRetainsMissingExtractedHoldoutCosts",
+    HOLDOUT_PINS_TEST,
+    HOLDOUT_CONFLICT_TEST,
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
@@ -34,6 +40,10 @@ EXPECTED = set(TESTS) | {
         (LATE_HISTORY_TEST, ("0s", "1s")),
         (DECISION_MISMATCH_TEST, ("candidate", "manifest")),
         (BATCH_REJECT_TEST, ("empty", "missing", "duplicate", "unrelated", "swapped_history")),
+        (HOLDOUT_PINS_TEST, ("altered_freeze", "altered_digest", "unsealed_split", "mismatched_split")),
+        (HOLDOUT_CONFLICT_TEST, (
+            "owner_intake", "other_intake_split", "swapped_archives", "altered_archive", "swapped_costs", "foreign_cost_source",
+        )),
     )
     for case in cases
 }
