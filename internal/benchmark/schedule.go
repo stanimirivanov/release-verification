@@ -91,38 +91,46 @@ func pinScheduler(config schedulerConfig) (scheduler, func(), error) {
 	if !filepath.IsAbs(config.Executable) || config.TimeoutMS <= 0 || config.TimeoutMS > 60000 {
 		return scheduler{}, nil, errors.New("scheduler needs an absolute local path, SHA-256 and timeout of at most 60 seconds")
 	}
-	binary, err := os.Open(config.Executable)
+	path, cleanup, err := pinBenchmarkExecutable(config.Executable, config.SHA256, "scheduler")
 	if err != nil {
 		return scheduler{}, nil, err
+	}
+	return scheduler{path: path, digest: config.SHA256, timeout: time.Duration(config.TimeoutMS) * time.Millisecond}, cleanup, nil
+}
+
+func pinBenchmarkExecutable(path, expected, kind string) (string, func(), error) {
+	binary, err := os.Open(path)
+	if err != nil {
+		return "", nil, err
 	}
 	defer binary.Close()
 	info, err := binary.Stat()
 	const maximumSize = 128 << 20
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maximumSize {
-		return scheduler{}, nil, errors.New("scheduler needs a regular executable no larger than 128 MiB")
+		return "", nil, errors.New(kind + " needs a regular executable no larger than 128 MiB")
 	}
-	dir, err := os.MkdirTemp("", "rv-argus-scheduler-*")
+	dir, err := os.MkdirTemp("", "rv-argus-executable-*")
 	if err != nil {
-		return scheduler{}, nil, err
+		return "", nil, err
 	}
 	cleanup := func() { _ = os.RemoveAll(dir) }
-	file, err := os.OpenFile(filepath.Join(dir, "scheduler"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0700)
+	file, err := os.OpenFile(filepath.Join(dir, "predictive"), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0700)
 	if err != nil {
 		cleanup()
-		return scheduler{}, nil, err
+		return "", nil, err
 	}
 	hash := sha256.New()
 	size, copyErr := io.Copy(io.MultiWriter(file, hash), io.LimitReader(binary, maximumSize+1))
 	if err := errors.Join(copyErr, file.Close()); err != nil {
 		cleanup()
-		return scheduler{}, nil, err
+		return "", nil, err
 	}
 	digest := fmt.Sprintf("%x", hash.Sum(nil))
-	if size > maximumSize || digest != config.SHA256 {
+	if size > maximumSize || digest != expected {
 		cleanup()
-		return scheduler{}, nil, errors.New("scheduler binary does not match pinned SHA-256")
+		return "", nil, errors.New(kind + " binary does not match pinned SHA-256")
 	}
-	return scheduler{path: file.Name(), digest: digest, timeout: time.Duration(config.TimeoutMS) * time.Millisecond}, cleanup, nil
+	return file.Name(), cleanup, nil
 }
 
 func makeScheduleRequest(p preparedEpisode, order []string, capMS int64, fullControl bool) scheduleRequest {

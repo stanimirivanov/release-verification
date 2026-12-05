@@ -49,7 +49,7 @@ func runFreezeIntake(args []string) error {
 	}
 
 	target := filepath.Clean(*out)
-	if err := validateIntakeFreezeDestination(target); err != nil {
+	if err := validateBenchmarkOutputDirectory(target, "freeze"); err != nil {
 		return err
 	}
 	var result bytes.Buffer
@@ -60,43 +60,9 @@ func runFreezeIntake(args []string) error {
 }
 
 func assembleIntakeFreeze(projection freezeEvidence, policies []reviewedPolicy, config schedulerConfig) (freezeInput, error) {
-	if projection.EvidenceKind != "synthetic" {
-		return freezeInput{}, errors.New("expected a synthetic intake projection")
-	}
-	if !projection.Split.HoldoutSealed {
-		return freezeInput{}, errors.New("expected a sealed holdout split")
-	}
-	expected := map[string]string{}
-	holdouts := map[string]bool{}
-	for _, group := range projection.Split.Groups {
-		if group.Split != "calibration" && group.Split != "holdout" {
-			continue
-		}
-		for _, episode := range group.Episodes {
-			if group.Split == "holdout" {
-				holdouts[episode.ID] = true
-				if episode.CompletedAt != nil {
-					return freezeInput{}, fmt.Errorf("holdout completion time must be sealed for %q", episode.ID)
-				}
-				if len(episode.Exclusions) != 0 {
-					return freezeInput{}, fmt.Errorf("holdout exclusions must be empty for %q", episode.ID)
-				}
-				if !sha256Text(episode.ArchiveSHA256) {
-					return freezeInput{}, fmt.Errorf("expected a pinned holdout archive digest for %q", episode.ID)
-				}
-			}
-			expected[episode.ID] = episode.EnrollmentSHA256
-		}
-	}
-	for _, archived := range projection.Archives {
-		if id := episodeID(archived); holdouts[id] {
-			return freezeInput{}, fmt.Errorf("holdout archive %q must be kept sealed during freeze", id)
-		}
-	}
-	for _, costs := range projection.CalibrationCosts {
-		if holdouts[costs.Episode] {
-			return freezeInput{}, fmt.Errorf("holdout paid costs for %q must be kept sealed during freeze", costs.Episode)
-		}
+	expected, err := validateSyntheticProjection(projection)
+	if err != nil {
+		return freezeInput{}, err
 	}
 	byEpisode := make(map[string]reviewedPolicy, len(policies))
 	for _, policy := range policies {
@@ -135,24 +101,66 @@ func assembleIntakeFreeze(projection freezeEvidence, policies []reviewedPolicy, 
 	return input, nil
 }
 
-func validateIntakeFreezeDestination(path string) error {
+func validateSyntheticProjection(projection freezeEvidence) (map[string]string, error) {
+	if projection.EvidenceKind != "synthetic" {
+		return nil, errors.New("expected a synthetic intake projection")
+	}
+	if !projection.Split.HoldoutSealed {
+		return nil, errors.New("expected a sealed holdout split")
+	}
+	expected := map[string]string{}
+	holdouts := map[string]bool{}
+	for _, group := range projection.Split.Groups {
+		if group.Split != "calibration" && group.Split != "holdout" {
+			continue
+		}
+		for _, episode := range group.Episodes {
+			if group.Split == "holdout" {
+				holdouts[episode.ID] = true
+				if episode.CompletedAt != nil {
+					return nil, fmt.Errorf("holdout completion time must be sealed for %q", episode.ID)
+				}
+				if len(episode.Exclusions) != 0 {
+					return nil, fmt.Errorf("holdout exclusions must be empty for %q", episode.ID)
+				}
+				if !sha256Text(episode.ArchiveSHA256) {
+					return nil, fmt.Errorf("expected a pinned holdout archive digest for %q", episode.ID)
+				}
+			}
+			expected[episode.ID] = episode.EnrollmentSHA256
+		}
+	}
+	for _, archived := range projection.Archives {
+		if id := episodeID(archived); holdouts[id] {
+			return nil, fmt.Errorf("holdout archive %q must be kept sealed during freeze", id)
+		}
+	}
+	for _, costs := range projection.CalibrationCosts {
+		if holdouts[costs.Episode] {
+			return nil, fmt.Errorf("holdout paid costs for %q must be kept sealed during freeze", costs.Episode)
+		}
+	}
+	return expected, nil
+}
+
+func validateBenchmarkOutputDirectory(path, kind string) error {
 	if runtime.GOOS != "linux" {
-		return errors.New("publishing an intake freeze requires Linux")
+		return fmt.Errorf("publishing an intake %s requires Linux", kind)
 	}
 	parent := filepath.Dir(path)
 	info, err := os.Stat(parent)
 	if err != nil {
-		return fmt.Errorf("inspect freeze output parent: %w", err)
+		return fmt.Errorf("inspect %s output parent: %w", kind, err)
 	}
 	if !info.IsDir() {
-		return fmt.Errorf("expected a freeze output parent directory at %q: %w", parent, os.ErrInvalid)
+		return fmt.Errorf("expected a %s output parent directory at %q: %w", kind, parent, os.ErrInvalid)
 	}
 	_, err = os.Lstat(path)
 	if err == nil {
-		return &os.PathError{Op: "prepare freeze output", Path: path, Err: os.ErrExist}
+		return &os.PathError{Op: "prepare " + kind + " output", Path: path, Err: os.ErrExist}
 	}
 	if !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("inspect freeze output: %w", err)
+		return fmt.Errorf("inspect %s output: %w", kind, err)
 	}
 	return nil
 }
@@ -170,5 +178,5 @@ func publishIntakeFreeze(path string, result []byte) error {
 	if err := os.WriteFile(filepath.Join(dir, "freeze.sha256"), []byte(digest), 0600); err != nil {
 		return err
 	}
-	return publishFreezeDirectory(dir, path)
+	return publishBenchmarkDirectory(dir, path, "freeze")
 }
