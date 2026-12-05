@@ -42,8 +42,12 @@ type estimates struct {
 }
 
 type policyInput struct {
-	Episode            string           `json:"episode"`
-	Enrollment         enrollment       `json:"enrollment"`
+	Episode    string     `json:"episode"`
+	Enrollment enrollment `json:"enrollment"`
+	policyFields
+}
+
+type policyFields struct {
 	Source             string           `json:"source"`
 	RecordedAt         time.Time        `json:"recordedAt"`
 	WorkerClass        string           `json:"workerClass"`

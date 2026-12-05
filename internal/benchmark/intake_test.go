@@ -502,18 +502,34 @@ func TestBenchmarkIntakeSeparatesScorecardTelemetryCoverage(t *testing.T) {
 	}
 }
 
-func TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels(t *testing.T) {
+func syntheticFreezeIntake(t *testing.T) (map[string]any, []map[string]string) {
+	t.Helper()
 	var perfeng, microcks []map[string]any
 	for i := 1; i <= 3; i++ {
 		perfeng = append(perfeng, intakeFixture(t, intakePerfeng, intakeArgus, i, 18+2*i, "historical", true))
 		microcks = append(microcks, intakeFixture(t, intakeMicrocks, intakeRV, i, 19+2*i, "prospective", true))
 	}
+	// Preserve the original JSON number tokens in an eligible historical control.
+	historical := perfeng[0]["enrollment"].(map[string]any)
+	observation := historical["observations"].([]any)[0].(map[string]any)
+	report := observation["report"].(live.Report)
+	for i, attempt := range report.Attempts {
+		if attempt.Side == "baseline" {
+			report.Attempts[i].Output = []any{json.Number("9007199254740993"), json.Number("1e1"), json.Number("1E+02")}
+		}
+	}
+	observation["report"] = report
 	perfeng[0]["enrollment"].(map[string]any)["completedAt"] = "2026-01-24T00:00:00Z"
 	pair := intakePerfeng + " → " + intakeArgus
 	reviews := []map[string]string{{"pair": pair, "source": intakeReference}}
 	input := map[string]any{"evidenceKind": "synthetic", "independentPairs": reviews, "streams": []any{
 		intakeStream(t, intakePerfeng, intakeArgus, perfeng...), intakeStream(t, intakeMicrocks, intakeRV, microcks...),
 	}}
+	return input, reviews
+}
+
+func TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels(t *testing.T) {
+	input, reviews := syntheticFreezeIntake(t)
 	var result struct {
 		Episodes []struct {
 			ID                 string
@@ -583,12 +599,9 @@ func TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels(t *testing.T
 		if policy.EnrollmentSHA256 == "" || enrollment["completedAt"] != nil || enrollment["observations"] != nil {
 			t.Fatalf("policy enrollment included control evidence: %+v", policy)
 		}
-		identity := enrollment["eligible"].([]any)[0].(map[string]any)["registrationIdentity"].(string)
-		policies = append(policies, map[string]any{"episode": policy.Episode, "enrollment": enrollment,
-			"source": intakeReference, "recordedAt": enrollment["lineage"].(map[string]any)["enrolledAt"],
-			"workerClass": fixtureWorkerClass, "dependencyDecision": "eligible",
-			"estimate": map[string]any{"source": intakeReference, "checkMilliseconds": map[string]int{identity: 100},
-				"setupMilliseconds": map[string]int{"fixture-env": 10}, "selectorMilliseconds": 0}})
+		review := fixtureReviewedPolicy(policy.Episode, enrollment)
+		review["enrollment"] = enrollment
+		policies = append(policies, review)
 	}
 	freezeInput := map[string]any{"split": projection.Split, "archives": projection.Archives,
 		"calibrationCosts": projection.CalibrationCosts, "policies": policies}
@@ -645,4 +658,13 @@ func TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels(t *testing.T
 		return
 	}
 	t.Fatal("expected pinned holdout archive and paid costs in the restricted result")
+}
+
+func fixtureReviewedPolicy(episode string, enrollment map[string]any) map[string]any {
+	identity := enrollment["eligible"].([]any)[0].(map[string]any)["registrationIdentity"].(string)
+	return map[string]any{"episode": episode,
+		"source": intakeReference, "recordedAt": enrollment["lineage"].(map[string]any)["enrolledAt"],
+		"workerClass": fixtureWorkerClass, "dependencyDecision": "eligible",
+		"estimate": map[string]any{"source": intakeReference, "checkMilliseconds": map[string]int{identity: 100},
+			"setupMilliseconds": map[string]int{"fixture-env": 10}, "selectorMilliseconds": 0}}
 }

@@ -2,7 +2,7 @@
 
 Use the frozen natural split and private training and calibration archives. Retain the original enrollment and the reviewed decision inputs for each calibration and holdout episode. Keep the holdout control archives and paid timing exports sealed while freezing. The split records enrollment digests separately from control archive digests. Generate a fresh split from the same pinned corpus if the saved manifest predates enrollment digests. [M4 archive and split](benchmark-archive.md)
 
-The [intake runbook](benchmark-intake.md#freeze-with-the-approved-policy-evidence) shows how to assemble these inputs from a split with holdout completion timestamps sealed.
+The [intake runbook](benchmark-intake.md#freeze-with-the-approved-policy-evidence) shows how to assemble these inputs from a split with holdout completion timestamps sealed. The [synthetic intake handoff](benchmark-intake.md#freeze-a-synthetic-intake-projection-offline) automates this path offline for the synthetic corpus.
 
 ## Freeze calibration and schedules
 

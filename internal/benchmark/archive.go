@@ -80,7 +80,10 @@ type archive struct {
 }
 
 func Run(args []string, in io.Reader, out io.Writer) error {
-	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|replay|scorecard"
+	const usage = "usage: rv benchmark intake|archive|import-costs|split|census|freeze|freeze-intake|replay|scorecard"
+	if len(args) > 0 && args[0] == "freeze-intake" {
+		return runFreezeIntake(args[1:])
+	}
 	if len(args) != 1 {
 		return errors.New(usage)
 	}

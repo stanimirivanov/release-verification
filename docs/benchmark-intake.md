@@ -58,7 +58,6 @@ sha256sum intake-input.json intake-result.json > intake.sha256
 jq '.split' intake-result.json > split.json
 jq '.census' intake-result.json > private-census.json
 jq '.scorecardCoverage' intake-result.json > private-scorecard-coverage.json
-jq '.freezeEvidence' intake-result.json > freeze-evidence.json
 jq '{episodes: [.episodes[].archive | select(. != null)],
      unarchived: (.split.unarchived // []), sealHoldout: true}' intake-result.json |
   "$RV" benchmark split > regenerated-split.json
@@ -72,6 +71,86 @@ jq -e --slurpfile regenerated regenerated-census.json '. == $regenerated[0]' pri
 Keep the original manifest and full private result together with the artifact index. Each inventory row retains its event, build and owner review references, enrollment and archive identities when available, archive, normalized cost export, observed paid costs, exclusions, and cost gaps. Inspect `missingStreams` and `split.unarchived` to assess collection coverage. The full-control census reports progress toward 50 complete natural holdout PR groups, 20 with confirmed breaks, and two independently reviewed pairs. `pairGap` reflects which pairs are observed. `reviewedPairGap` reflects which held-out pairs have retained owner reviews.
 
 `scorecardCoverage` counts holdout groups, confirmed-break groups, and independently reviewed pairs only when every episode in the group has all paid ranking telemetry. It reports `calibrationCostGaps`, `holdoutCostGaps`, `lateCalibration`, `scheduledWorkerClasses` and `blockers`. Scheduled episodes need a common worker class, and the retained policy evidence still needs review. Keep both summaries and episode findings in the restricted location through freeze. The held-out scorecard applies the existing advancement rule after replay.
+
+### Extract the freeze projection
+
+Run this in the restricted directory with the native `intake-result.json`. Use the Go version in `go.mod`. The extractor copies the projection as raw JSON to preserve the runner output number tokens used to compute archive digests.
+
+```sh
+(
+  set -eu
+  umask 077
+  extractor=$(mktemp -d)
+  trap 'rm -f "$extractor/project.go" && rmdir "$extractor"' EXIT
+  cat > "$extractor/project.go" <<'GO'
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+)
+
+func main() {
+	var result struct {
+		FreezeEvidence json.RawMessage `json:"freezeEvidence"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&result); err != nil {
+		log.Fatal("cannot read the native intake result")
+	}
+	if len(result.FreezeEvidence) == 0 || result.FreezeEvidence[0] != '{' {
+		log.Fatal("native intake result lacks freeze evidence")
+	}
+	if _, err := fmt.Println(string(result.FreezeEvidence)); err != nil {
+		log.Fatal("cannot write the freeze projection")
+	}
+}
+GO
+  go run "$extractor/project.go" < intake-result.json > freeze-evidence.json
+)
+```
+
+## Freeze a synthetic intake projection offline
+
+Run the synthetic handoff on Linux with the `rv` binary built using the Go version in `go.mod`. Retain three input files.
+
+| File | Contents |
+| --- | --- |
+| `freeze-evidence.json` | Only the `freezeEvidence` object from native synthetic intake, with `evidenceKind` set to `synthetic` and `split.holdoutSealed` set to `true`. Follow [Extract the freeze projection](#extract-the-freeze-projection) to retain the archive identities. |
+| `reviewed-policy-fields.json` | An array of the [reviewed policy objects](benchmark-comparison.md#freeze-calibration-and-schedules), one per projected calibration and holdout episode. Supply the `episode` and reviewed fields. Omit `enrollment` because the handoff supplies the pinned enrollment from the projection. |
+| `scheduler.json` | The [pinned scheduler declaration](benchmark-comparison.md#freeze-calibration-and-schedules), including the exact local executable SHA-256, absolute path, reviewed Argus revision, interface versions and timeout. |
+
+For the synthetic verification, use the local `./cmd/predictive-ordered-schedule` binary built with Go 1.26.11 from [reviewed Argus revision `34c87e39e546a3d5a6718b17862bae36c4f33878`](https://github.com/stanimirivanov/argus/commit/34c87e39e546a3d5a6718b17862bae36c4f33878). Set `RV` and `RV_ARGUS_ORDERED_SCHEDULE` to the absolute paths of the two executables. Verify the review reference and executable digest against the local build before scheduling.
+
+```sh
+set -eu
+umask 077
+jq -n --arg executable "$RV_ARGUS_ORDERED_SCHEDULE" \
+  --arg sha256 "$(sha256sum "$RV_ARGUS_ORDERED_SCHEDULE" | cut -d ' ' -f1)" \
+  '{executable: $executable, sha256: $sha256, timeoutMilliseconds: 2000,
+    producerRevision: "34c87e39e546a3d5a6718b17862bae36c4f33878",
+    requestVersion: "argus.dev/predictive-ordered-schedule-request/v1",
+    responseVersion: "argus.dev/predictive-ordered-schedule/v1"}' > scheduler.json
+
+"$RV" benchmark freeze-intake --projection freeze-evidence.json \
+  --policies reviewed-policy-fields.json --scheduler scheduler.json --out freeze-run
+"$RV" benchmark freeze-intake --projection freeze-evidence.json \
+  --policies reviewed-policy-fields.json --scheduler scheduler.json --out freeze-rerun
+cmp freeze-run/freeze.json freeze-rerun/freeze.json
+cmp freeze-run/freeze.sha256 freeze-rerun/freeze.sha256
+test "$(head -c -1 freeze-run/freeze.json | sha256sum | cut -d ' ' -f1)" = \
+  "$(cat freeze-run/freeze.sha256)"
+```
+
+Choose a new output directory under an existing directory. A successful handoff publishes `freeze.json` in the native freeze format and `freeze.sha256` with its lowercase SHA-256 over the compact JSON without the final newline. The handoff supplies only the projected training and calibration archives, calibration costs and scheduled enrollments to native freeze. Native freeze checks feature cutoffs and computes the comparisons and schedules.
+
+From the Release Verification root, run the complete fixture with the reviewed scheduler. It calls native intake for three training groups, one calibration group and two holdout groups, compares the handoff with native freeze, and verifies the repeated artifacts. The rejection cases exercise the private input, incorrect policy joins, injected holdout evidence and unavailable output paths.
+
+```sh
+RV_ARGUS_ORDERED_SCHEDULE="$RV_ARGUS_ORDERED_SCHEDULE" go test -count=1 ./internal/benchmark \
+  -run '^(TestBenchmarkFreezesSyntheticIntakeWithPinnedLocalScheduler|TestBenchmarkRejectsUnsealedIntakeEvidenceAndPolicyJoins|TestBenchmarkRejectsUnavailableFreezeDestinationBeforeScheduling)$'
+```
 
 ## Freeze with the approved policy evidence
 
