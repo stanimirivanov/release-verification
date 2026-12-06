@@ -116,7 +116,11 @@ type decisionBatchFixture struct {
 
 func newDecisionBatchFixture(t *testing.T, binary string) decisionBatchFixture {
 	t.Helper()
-	intake := makeFreezeIntakeFixture(t)
+	return writeDecisionBatchFixture(t, binary, makeFreezeIntakeFixture(t))
+}
+
+func writeDecisionBatchFixture(t *testing.T, binary string, intake freezeIntakeFixture) decisionBatchFixture {
+	t.Helper()
 	dir := t.TempDir()
 	fixture := decisionBatchFixture{projection: intake.Projection, private: intake.Private, manifest: filepath.Join(dir, "manifest.json"), out: filepath.Join(dir, "batch")}
 	var projected struct {

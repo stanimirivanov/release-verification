@@ -16,6 +16,7 @@ BATCH_REJECT_TEST = "TestBenchmarkRejectsInvalidDecisionPolicyBatch"
 HOLDOUT_PINS_TEST = "TestBenchmarkChecksHoldoutPinsBeforeReadingPrivateIntake"
 HOLDOUT_CONFLICT_TEST = "TestBenchmarkRejectsConflictingSyntheticHoldoutEvidence"
 FREEZE_PROJECTION_REJECT_TEST = "TestBenchmarkRejectsInvalidFreezeProjection"
+REHEARSAL_TEST = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
@@ -36,6 +37,7 @@ TESTS = (
     "TestBenchmarkExtractsSyntheticFreezeProjection",
     "TestBenchmarkConsumesExtractedFreezeProjection",
     FREEZE_PROJECTION_REJECT_TEST,
+    REHEARSAL_TEST,
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
@@ -53,6 +55,7 @@ EXPECTED = set(TESTS) | {
             "changed_archive_output", "injected_holdout_archive", "injected_holdout_costs", "relabeled_holdout_costs",
             "projected_enrollment_completion",
         )),
+        (REHEARSAL_TEST, ("mismatched_freeze_digest", "mismatched_sealed_split")),
     )
     for case in cases
 }
