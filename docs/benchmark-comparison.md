@@ -190,6 +190,8 @@ The check verifies both executables' build information and passes their paths to
 
 `TestBenchmarkRehearsesSyntheticIntakeToScorecard` runs native intake twice with the same two-pair fixture. Each run passes the extracted projection unchanged to `decision-policy-batch` and `freeze-intake`, keeping held-out outcomes and their paid runtimes in the private intake result. After freeze, `extract-holdout` uses that same intake result, the original sealed split, the freeze and its separately retained digest. `scorecard-offline` consumes the extracted files directly. The test compares the scorecards byte for byte and requires one complete held-out group with a confirmed finding for each independently reviewed pair, Perfeng → Argus and Microcks → Release Verification. `mismatched_freeze_digest` and `mismatched_sealed_split` both require rejection at holdout extraction without publishing holdout evidence or emitting a scorecard.
 
+`TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved` uses the reviewed Argus scheduler for a synthetic scorecard with 50 held-out PR groups. It verifies the paired confidence interval, advancement when all criteria pass, and retention of deterministic selection when Argus misses a comparator-detected change–consumer pair or held-out evidence is incomplete.
+
 The standalone offline scorecard tests compare their output with direct native scoring. The decision policy tests feed a pinned Argus decision through native freeze and scorecard, exercise rejected evidence, and check the subprocess output limit.
 
 The same command runs `TestBenchmarkScoresCalibratedArgusRanking`. Its first held-out episode has 24 completed prior controls, which give Argus 21 calibration examples across three checks. At the 75% cap of 232 ms, the required check and higher-risk optional check fit in 210 ms. Both optional checks fail in the held-out control, and replay credits the higher-risk finding within budget.
@@ -198,19 +200,21 @@ The batch tests compare retained policies and evidence with individual runs and 
 
 The holdout extraction tests compare the extracted scorecard with manual assembly and verify that missing paid costs stay visible. The verifier requires all four extraction tests and each of the ten subtests for bad pins or conflicting evidence. [Holdout extraction](benchmark-intake.md#extract-synthetic-holdout-evidence-after-freeze)
 
-The freeze-projection extractor tests verify that extraction preserves the original projection bytes, raw number tokens, and archive digests. They feed the extracted projection directly to batch policy preparation and native freeze. The verifier requires all three extractor tests and each of the ten rejection subtests. The check requires 20 tests and 37 subtests to pass with zero skips. [Freeze-projection extraction](benchmark-intake.md#extract-the-freeze-projection)
+The freeze-projection extractor tests verify that extraction preserves the original projection bytes, raw number tokens, and archive digests. They feed the extracted projection directly to batch policy preparation and native freeze. The verifier requires all three extractor tests and each of the ten rejection subtests. [Freeze-projection extraction](benchmark-intake.md#extract-the-freeze-projection)
 
-Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests cover skipped and missing results for the rehearsal and its two pin-mismatch cases, along with the calibrated ranking, batch, holdout extraction, and freeze-projection extraction cases.
+The verifier requires 21 tests and 37 subtests to pass with zero skips.
 
-In the same shell as the pinned Argus build, run the strict check again with one expected subtest filtered out.
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests cover skipped and missing results for the decision-gate test, the rehearsal and its two pin-mismatch cases, along with the calibrated ranking, batch, holdout extraction, and freeze-projection extraction cases.
+
+In the same shell as the pinned Argus build, run the strict check again with the decision-gate test filtered out.
 
 ```sh
-GOFLAGS='-skip=^TestBenchmarkRehearsesSyntheticIntakeToScorecard$/^mismatched_sealed_split$' \
+GOFLAGS='-skip=^TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved$' \
   CGO_ENABLED=0 GOTOOLCHAIN=go1.27.4 python3 -B scripts/check-synthetic-scorecard.py \
   "$work/predictive-ordered-schedule" "$work/predictive-decisions"
 ```
 
-Go completes successfully. The verifier exits with an error and reports `expected tests did not pass: TestBenchmarkRehearsesSyntheticIntakeToScorecard/mismatched_sealed_split`.
+Go completes successfully. The verifier exits with an error and reports `expected tests did not pass: TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved`.
 
 ## Regenerate the held-out scorecard
 

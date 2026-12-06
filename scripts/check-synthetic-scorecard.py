@@ -38,6 +38,7 @@ TESTS = (
     "TestBenchmarkConsumesExtractedFreezeProjection",
     FREEZE_PROJECTION_REJECT_TEST,
     REHEARSAL_TEST,
+    "TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved",
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
