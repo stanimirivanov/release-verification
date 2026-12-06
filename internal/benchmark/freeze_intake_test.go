@@ -29,10 +29,16 @@ type freezeIntakeFixture struct {
 func makeFreezeIntakeFixture(t *testing.T) freezeIntakeFixture {
 	t.Helper()
 	input, _ := syntheticFreezeIntake(t)
-	var fixture freezeIntakeFixture
-	if err := runBenchmark(t, "intake", input, &fixture.Private); err != nil {
+	return runFreezeIntakeFixture(t, decisionFixtureJSON(t, input))
+}
+
+func runFreezeIntakeFixture(t *testing.T, input []byte) freezeIntakeFixture {
+	t.Helper()
+	var output bytes.Buffer
+	if err := benchmark.Run([]string{"intake"}, bytes.NewReader(input), &output); err != nil {
 		t.Fatal(err)
 	}
+	fixture := freezeIntakeFixture{Private: output.Bytes()}
 	var private struct{ FreezeEvidence json.RawMessage }
 	if err := json.Unmarshal(fixture.Private, &private); err != nil {
 		t.Fatal(err)

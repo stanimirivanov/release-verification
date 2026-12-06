@@ -35,7 +35,14 @@ func TestBenchmarkConsumesExtractedFreezeProjection(t *testing.T) {
 	if scheduler == "" {
 		t.Fatal("set RV_ARGUS_ORDERED_SCHEDULE to the reviewed local scheduler for this fixture")
 	}
-	fixture := newDecisionBatchFixture(t, binary)
+	frozenDir := freezeExtractedProjection(t, newDecisionBatchFixture(t, binary), scheduler)
+	if len(readFixtureFile(t, filepath.Join(frozenDir, "freeze.sha256"))) == 0 {
+		t.Fatal("native freeze did not publish its digest from the extracted projection")
+	}
+}
+
+func freezeExtractedProjection(t *testing.T, fixture decisionBatchFixture, scheduler string) string {
+	t.Helper()
 	var output bytes.Buffer
 	if err := benchmark.Run([]string{"extract-freeze-projection"}, bytes.NewReader(fixture.private), &output); err != nil {
 		t.Fatal(err)
@@ -60,9 +67,7 @@ func TestBenchmarkConsumesExtractedFreezeProjection(t *testing.T) {
 	if err := benchmark.Run(freezeArgs, strings.NewReader(""), io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if len(readFixtureFile(t, filepath.Join(frozenDir, "freeze.sha256"))) == 0 {
-		t.Fatal("native freeze did not publish its digest from the extracted projection")
-	}
+	return frozenDir
 }
 
 func TestBenchmarkRejectsInvalidFreezeProjection(t *testing.T) {

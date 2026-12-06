@@ -48,6 +48,10 @@ FREEZE_PROJECTION_SUBTESTS = [
         "projected_enrollment_completion",
     )
 ]
+REHEARSAL = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
+REHEARSAL_SUBTESTS = [
+    f"{REHEARSAL}/{case}" for case in ("mismatched_freeze_digest", "mismatched_sealed_split")
+]
 EXPECTED = [
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH,
@@ -73,6 +77,8 @@ EXPECTED = [
     *HOLDOUT_SUBTESTS,
     *FREEZE_PROJECTION_TESTS,
     *FREEZE_PROJECTION_SUBTESTS,
+    REHEARSAL,
+    *REHEARSAL_SUBTESTS,
 ]
 
 
@@ -136,7 +142,7 @@ class SyntheticScorecardCITest(unittest.TestCase):
     def test_skipped_result_fails_even_when_go_test_succeeds(self):
         for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s", RANKING,
                         f"{BATCH_REJECT}/swapped_history", f"{HOLDOUT_PINS}/altered_digest",
-                        f"{FREEZE_PROJECTION_REJECT}/injected_holdout_archive"):
+                        f"{FREEZE_PROJECTION_REJECT}/injected_holdout_archive", REHEARSAL, *REHEARSAL_SUBTESTS):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -149,7 +155,7 @@ class SyntheticScorecardCITest(unittest.TestCase):
     def test_missing_expected_result_fails_even_when_go_test_succeeds(self):
         for missing in (f"{MISMATCH}/paid_costs", f"{DECISION_MISMATCH}/candidate", OUTPUT_LIMIT, RANKING,
                         BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS, *HOLDOUT_TESTS, *HOLDOUT_SUBTESTS,
-                        *FREEZE_PROJECTION_TESTS, *FREEZE_PROJECTION_SUBTESTS):
+                        *FREEZE_PROJECTION_TESTS, *FREEZE_PROJECTION_SUBTESTS, REHEARSAL, *REHEARSAL_SUBTESTS):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 
