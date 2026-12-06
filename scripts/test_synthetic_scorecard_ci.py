@@ -35,6 +35,19 @@ HOLDOUT_SUBTESTS = [
         "owner_intake", "other_intake_split", "swapped_archives", "altered_archive", "swapped_costs", "foreign_cost_source",
     )),
 ]
+FREEZE_PROJECTION_REJECT = "TestBenchmarkRejectsInvalidFreezeProjection"
+FREEZE_PROJECTION_TESTS = (
+    "TestBenchmarkExtractsSyntheticFreezeProjection",
+    "TestBenchmarkConsumesExtractedFreezeProjection",
+    FREEZE_PROJECTION_REJECT,
+)
+FREEZE_PROJECTION_SUBTESTS = [
+    f"{FREEZE_PROJECTION_REJECT}/{case}" for case in (
+        "owner_intake", "missing_projection", "invalid_projection", "unsealed_projection", "mismatched_split",
+        "changed_archive_output", "injected_holdout_archive", "injected_holdout_costs", "relabeled_holdout_costs",
+        "projected_enrollment_completion",
+    )
+]
 EXPECTED = [
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH,
@@ -58,6 +71,8 @@ EXPECTED = [
     *BATCH_SUBTESTS,
     *HOLDOUT_TESTS,
     *HOLDOUT_SUBTESTS,
+    *FREEZE_PROJECTION_TESTS,
+    *FREEZE_PROJECTION_SUBTESTS,
 ]
 
 
@@ -120,7 +135,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
 
     def test_skipped_result_fails_even_when_go_test_succeeds(self):
         for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s", RANKING,
-                        f"{BATCH_REJECT}/swapped_history", f"{HOLDOUT_PINS}/altered_digest"):
+                        f"{BATCH_REJECT}/swapped_history", f"{HOLDOUT_PINS}/altered_digest",
+                        f"{FREEZE_PROJECTION_REJECT}/injected_holdout_archive"):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -132,7 +148,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
 
     def test_missing_expected_result_fails_even_when_go_test_succeeds(self):
         for missing in (f"{MISMATCH}/paid_costs", f"{DECISION_MISMATCH}/candidate", OUTPUT_LIMIT, RANKING,
-                        BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS, *HOLDOUT_TESTS, *HOLDOUT_SUBTESTS):
+                        BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS, *HOLDOUT_TESTS, *HOLDOUT_SUBTESTS,
+                        *FREEZE_PROJECTION_TESTS, *FREEZE_PROJECTION_SUBTESTS):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 
