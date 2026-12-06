@@ -20,6 +20,7 @@ REHEARSAL_TEST = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
 FREEZE_CALIBRATION_TEST = "TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls"
 FREEZE_DESTINATION_REJECT_TEST = "TestBenchmarkRejectsUnavailableFreezeDestinationBeforeScheduling"
 FREEZE_EVIDENCE_REJECT_TEST = "TestBenchmarkRejectsUnsealedIntakeEvidenceAndPolicyJoins"
+INTAKE_LEDGER_TEST = "TestBenchmarkIntakeBindsEnrollmentToIndependentlyClosedLedger"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
@@ -46,6 +47,14 @@ TESTS = (
     "TestBenchmarkFreezesSyntheticIntakeWithPinnedLocalScheduler",
     FREEZE_DESTINATION_REJECT_TEST,
     FREEZE_EVIDENCE_REJECT_TEST,
+    "TestBenchmarkIntakeRebuildsConsecutiveTwoPairBatch",
+    INTAKE_LEDGER_TEST,
+    "TestBenchmarkIntakeExcludesIncompletePaidOverhead",
+    "TestBenchmarkIntakeKeepsMissingEnrollmentWithKnownLineage",
+    "TestBenchmarkIntakeKeepsLinksThroughPolicyExcludedRevision",
+    "TestBenchmarkIntakeKeepsOriginalEnrollmentForSameBuildPair",
+    "TestBenchmarkIntakeSeparatesScorecardTelemetryCoverage",
+    "TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels",
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
@@ -82,6 +91,10 @@ EXPECTED = set(TESTS) | {
             "changed_enrollment_reference", "holdout_split_completion_time", "holdout_split_exclusions",
             "holdout_enrollment_completion_time", "holdout_enrollment_report", "holdout_enrollment_paid_runtimes",
             "holdout_archive", "holdout_paid_costs",
+        )),
+        (INTAKE_LEDGER_TEST, (
+            "missing_ledger", "rewritten_source_bytes", "shortened_range", "changed_policy",
+            "replaced_revision_in_an_ordinal", "outcome-selected_eligibility", "out-of-order_source",
         )),
     )
     for case in cases

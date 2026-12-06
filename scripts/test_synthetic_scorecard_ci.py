@@ -78,6 +78,24 @@ FREEZE_HANDOFF_SUBTESTS = [
         "holdout_archive", "holdout_paid_costs",
     )),
 ]
+INTAKE_LEDGER = "TestBenchmarkIntakeBindsEnrollmentToIndependentlyClosedLedger"
+INTAKE_BATCH = "TestBenchmarkIntakeRebuildsConsecutiveTwoPairBatch"
+INTAKE_TESTS = (
+    INTAKE_BATCH,
+    INTAKE_LEDGER,
+    "TestBenchmarkIntakeExcludesIncompletePaidOverhead",
+    "TestBenchmarkIntakeKeepsMissingEnrollmentWithKnownLineage",
+    "TestBenchmarkIntakeKeepsLinksThroughPolicyExcludedRevision",
+    "TestBenchmarkIntakeKeepsOriginalEnrollmentForSameBuildPair",
+    "TestBenchmarkIntakeSeparatesScorecardTelemetryCoverage",
+    "TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels",
+)
+INTAKE_LEDGER_SUBTESTS = [
+    f"{INTAKE_LEDGER}/{case}" for case in (
+        "missing_ledger", "rewritten_source_bytes", "shortened_range", "changed_policy",
+        "replaced_revision_in_an_ordinal", "outcome-selected_eligibility", "out-of-order_source",
+    )
+]
 REHEARSAL = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
 REHEARSAL_SUBTESTS = [
     f"{REHEARSAL}/{case}" for case in ("mismatched_freeze_digest", "mismatched_sealed_split")
@@ -114,6 +132,8 @@ EXPECTED = [
     *FREEZE_CALIBRATION_SUBTESTS,
     *FREEZE_HANDOFF_TESTS,
     *FREEZE_HANDOFF_SUBTESTS,
+    *INTAKE_TESTS,
+    *INTAKE_LEDGER_SUBTESTS,
 ]
 
 
@@ -179,7 +199,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
                         f"{BATCH_REJECT}/swapped_history", f"{HOLDOUT_PINS}/altered_digest",
                         f"{FREEZE_PROJECTION_REJECT}/injected_holdout_archive", REHEARSAL, *REHEARSAL_SUBTESTS,
                         DECISION_GATE, f"{FREEZE_PAID_COSTS}/missing_selector", FREEZE_INTAKE,
-                        f"{FREEZE_DESTINATION_REJECT}/occupied_symlink", f"{FREEZE_EVIDENCE_REJECT}/holdout_paid_costs"):
+                        f"{FREEZE_DESTINATION_REJECT}/occupied_symlink", f"{FREEZE_EVIDENCE_REJECT}/holdout_paid_costs",
+                        INTAKE_BATCH, f"{INTAKE_LEDGER}/missing_ledger"):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -194,7 +215,7 @@ class SyntheticScorecardCITest(unittest.TestCase):
                         BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS, *HOLDOUT_TESTS, *HOLDOUT_SUBTESTS,
                         *FREEZE_PROJECTION_TESTS, *FREEZE_PROJECTION_SUBTESTS, REHEARSAL, *REHEARSAL_SUBTESTS,
                         DECISION_GATE, FREEZE_CALIBRATION, *FREEZE_CALIBRATION_SUBTESTS,
-                        *FREEZE_HANDOFF_TESTS, *FREEZE_HANDOFF_SUBTESTS):
+                        *FREEZE_HANDOFF_TESTS, *FREEZE_HANDOFF_SUBTESTS, *INTAKE_TESTS, *INTAKE_LEDGER_SUBTESTS):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 
