@@ -61,6 +61,23 @@ FREEZE_CALIBRATION_SUBTESTS = [
         "negative_selector", "extra_setup", "malformed_setup", "wrong_worker", "missing_source", "wrong_episode",
     )),
 ]
+FREEZE_INTAKE = "TestBenchmarkFreezesSyntheticIntakeWithPinnedLocalScheduler"
+FREEZE_DESTINATION_REJECT = "TestBenchmarkRejectsUnavailableFreezeDestinationBeforeScheduling"
+FREEZE_EVIDENCE_REJECT = "TestBenchmarkRejectsUnsealedIntakeEvidenceAndPolicyJoins"
+FREEZE_HANDOFF_TESTS = (FREEZE_INTAKE, FREEZE_DESTINATION_REJECT, FREEZE_EVIDENCE_REJECT)
+FREEZE_HANDOFF_SUBTESTS = [
+    *(f"{FREEZE_DESTINATION_REJECT}/{case}" for case in (
+        "occupied_directory", "occupied_symlink", "missing_parent", "regular_file_parent",
+    )),
+    *(f"{FREEZE_EVIDENCE_REJECT}/{case}" for case in (
+        "full_private_intake_result", "duplicate_projection_member", "ambiguous_projection_member",
+        "owner_projection", "unsealed_split", "missing_reviewed_policy", "duplicate_reviewed_policy",
+        "unrelated_reviewed_policy", "caller-supplied_policy_enrollment", "missing_enrollment_and_policy",
+        "changed_enrollment_reference", "holdout_split_completion_time", "holdout_split_exclusions",
+        "holdout_enrollment_completion_time", "holdout_enrollment_report", "holdout_enrollment_paid_runtimes",
+        "holdout_archive", "holdout_paid_costs",
+    )),
+]
 REHEARSAL = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
 REHEARSAL_SUBTESTS = [
     f"{REHEARSAL}/{case}" for case in ("mismatched_freeze_digest", "mismatched_sealed_split")
@@ -95,6 +112,8 @@ EXPECTED = [
     DECISION_GATE,
     FREEZE_CALIBRATION,
     *FREEZE_CALIBRATION_SUBTESTS,
+    *FREEZE_HANDOFF_TESTS,
+    *FREEZE_HANDOFF_SUBTESTS,
 ]
 
 
@@ -159,7 +178,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
         for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s", RANKING,
                         f"{BATCH_REJECT}/swapped_history", f"{HOLDOUT_PINS}/altered_digest",
                         f"{FREEZE_PROJECTION_REJECT}/injected_holdout_archive", REHEARSAL, *REHEARSAL_SUBTESTS,
-                        DECISION_GATE, f"{FREEZE_PAID_COSTS}/missing_selector"):
+                        DECISION_GATE, f"{FREEZE_PAID_COSTS}/missing_selector", FREEZE_INTAKE,
+                        f"{FREEZE_DESTINATION_REJECT}/occupied_symlink", f"{FREEZE_EVIDENCE_REJECT}/holdout_paid_costs"):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -173,7 +193,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
         for missing in (f"{MISMATCH}/paid_costs", f"{DECISION_MISMATCH}/candidate", OUTPUT_LIMIT, RANKING,
                         BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS, *HOLDOUT_TESTS, *HOLDOUT_SUBTESTS,
                         *FREEZE_PROJECTION_TESTS, *FREEZE_PROJECTION_SUBTESTS, REHEARSAL, *REHEARSAL_SUBTESTS,
-                        DECISION_GATE, FREEZE_CALIBRATION, *FREEZE_CALIBRATION_SUBTESTS):
+                        DECISION_GATE, FREEZE_CALIBRATION, *FREEZE_CALIBRATION_SUBTESTS,
+                        *FREEZE_HANDOFF_TESTS, *FREEZE_HANDOFF_SUBTESTS):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 
