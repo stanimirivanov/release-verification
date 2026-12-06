@@ -192,9 +192,11 @@ The same command runs `TestBenchmarkScoresCalibratedArgusRanking`. Its first hel
 
 The batch tests compare retained policies and evidence with individual runs and pass the batch to native freeze. The verifier requires both batch tests and each rejection subtest (`empty`, `missing`, `duplicate`, `unrelated`, and `swapped_history`).
 
-The [holdout extraction tests](benchmark-intake.md#extract-synthetic-holdout-evidence-after-freeze) compare the extracted scorecard with manual assembly and verify that missing paid costs stay visible. The verifier requires all four extraction tests and each of the ten subtests for bad pins or conflicting evidence. The expanded check requires all 16 tests and 25 subtests.
+The holdout extraction tests compare the extracted scorecard with manual assembly and verify that missing paid costs stay visible. The verifier requires all four extraction tests and each of the ten subtests for bad pins or conflicting evidence. [Holdout extraction](benchmark-intake.md#extract-synthetic-holdout-evidence-after-freeze)
 
-Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a skipped result even when Go exits successfully, and an expected result that never appeared. The guard tests exercise skipped and missing results for the calibrated ranking, batch, and holdout extraction cases.
+The freeze-projection extractor tests verify that extraction preserves the original projection bytes, raw number tokens, and archive digests. They feed the extracted projection directly to batch policy preparation and native freeze. The verifier requires all three extractor tests and each of the ten rejection subtests. The check requires 19 tests and 35 subtests to pass with zero skips. [Freeze-projection extraction](benchmark-intake.md#extract-the-freeze-projection)
+
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests cover skipped and missing results for the calibrated ranking, batch, holdout extraction, and freeze-projection extraction cases. To test a filtered result with both reviewed binaries, rerun the command above with `GOFLAGS='-skip=^TestBenchmarkRejectsInvalidFreezeProjection$/^injected_holdout_archive$'`. Go completes successfully and the verifier reports the missing subtest.
 
 ## Regenerate the held-out scorecard
 

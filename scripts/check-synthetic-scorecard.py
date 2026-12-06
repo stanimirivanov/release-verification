@@ -15,6 +15,7 @@ DECISION_MISMATCH_TEST = "TestBenchmarkRejectsMismatchedArgusDecisionPolicy"
 BATCH_REJECT_TEST = "TestBenchmarkRejectsInvalidDecisionPolicyBatch"
 HOLDOUT_PINS_TEST = "TestBenchmarkChecksHoldoutPinsBeforeReadingPrivateIntake"
 HOLDOUT_CONFLICT_TEST = "TestBenchmarkRejectsConflictingSyntheticHoldoutEvidence"
+FREEZE_PROJECTION_REJECT_TEST = "TestBenchmarkRejectsInvalidFreezeProjection"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
@@ -32,6 +33,9 @@ TESTS = (
     "TestBenchmarkRetainsMissingExtractedHoldoutCosts",
     HOLDOUT_PINS_TEST,
     HOLDOUT_CONFLICT_TEST,
+    "TestBenchmarkExtractsSyntheticFreezeProjection",
+    "TestBenchmarkConsumesExtractedFreezeProjection",
+    FREEZE_PROJECTION_REJECT_TEST,
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
@@ -43,6 +47,11 @@ EXPECTED = set(TESTS) | {
         (HOLDOUT_PINS_TEST, ("altered_freeze", "altered_digest", "unsealed_split", "mismatched_split")),
         (HOLDOUT_CONFLICT_TEST, (
             "owner_intake", "other_intake_split", "swapped_archives", "altered_archive", "swapped_costs", "foreign_cost_source",
+        )),
+        (FREEZE_PROJECTION_REJECT_TEST, (
+            "owner_intake", "missing_projection", "invalid_projection", "unsealed_projection", "mismatched_split",
+            "changed_archive_output", "injected_holdout_archive", "injected_holdout_costs", "relabeled_holdout_costs",
+            "projected_enrollment_completion",
         )),
     )
     for case in cases
