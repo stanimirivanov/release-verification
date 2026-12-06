@@ -192,6 +192,8 @@ The check verifies both executables' build information and passes their paths to
 
 `TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved` uses the reviewed Argus scheduler for a synthetic scorecard with 50 held-out PR groups. It verifies the paired confidence interval, advancement when all criteria pass, and retention of deterministic selection when Argus misses a comparator-detected change–consumer pair or held-out evidence is incomplete.
 
+`TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls` uses the reviewed Argus scheduler to freeze calibrated caps and arm orders. Changing held-out outcomes and paid runtimes changes the pinned corpus while preserving the frozen schedules. The fixture checks that a sealed split rejects calibration completed at or after the earliest holdout enrollment. It also checks replay and scorecard paid-cost handling, including the nested `scorecard/paid_costs` group and its 12 cases.
+
 The standalone offline scorecard tests compare their output with direct native scoring. The decision policy tests feed a pinned Argus decision through native freeze and scorecard, exercise rejected evidence, and check the subprocess output limit.
 
 The same command runs `TestBenchmarkScoresCalibratedArgusRanking`. Its first held-out episode has 24 completed prior controls, which give Argus 21 calibration examples across three checks. At the 75% cap of 232 ms, the required check and higher-risk optional check fit in 210 ms. Both optional checks fail in the held-out control, and replay credits the higher-risk finding within budget.
@@ -202,19 +204,19 @@ The holdout extraction tests compare the extracted scorecard with manual assembl
 
 The freeze-projection extractor tests verify that extraction preserves the original projection bytes, raw number tokens, and archive digests. They feed the extracted projection directly to batch policy preparation and native freeze. The verifier requires all three extractor tests and each of the ten rejection subtests. [Freeze-projection extraction](benchmark-intake.md#extract-the-freeze-projection)
 
-The verifier requires 21 tests and 37 subtests to pass with zero skips.
+The verifier requires explicit passes for all 22 tests and 53 subtests, with zero skips.
 
-Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests cover skipped and missing results for the decision-gate test, the rehearsal and its two pin-mismatch cases, along with the calibrated ranking, batch, holdout extraction, and freeze-projection extraction cases.
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests check missing results for the freeze calibration test and all 16 of its subtests. They also check an explicit skip of `scorecard/paid_costs/missing_selector`.
 
-In the same shell as the pinned Argus build, run the strict check again with the decision-gate test filtered out.
+Before leaving the shell used for the pinned Argus build, run the strict check again with the `missing_selector` case filtered out.
 
 ```sh
-GOFLAGS='-skip=^TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved$' \
+GOFLAGS='-skip=^TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls$/^scorecard$/^paid_costs$/^missing_selector$' \
   CGO_ENABLED=0 GOTOOLCHAIN=go1.27.4 python3 -B scripts/check-synthetic-scorecard.py \
   "$work/predictive-ordered-schedule" "$work/predictive-decisions"
 ```
 
-Go completes successfully. The verifier exits with an error and reports `expected tests did not pass: TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved`.
+Go completes successfully. The verifier exits with an error and reports `expected tests did not pass: TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls/scorecard/paid_costs/missing_selector`.
 
 ## Regenerate the held-out scorecard
 
