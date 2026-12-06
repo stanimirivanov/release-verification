@@ -17,6 +17,7 @@ HOLDOUT_PINS_TEST = "TestBenchmarkChecksHoldoutPinsBeforeReadingPrivateIntake"
 HOLDOUT_CONFLICT_TEST = "TestBenchmarkRejectsConflictingSyntheticHoldoutEvidence"
 FREEZE_PROJECTION_REJECT_TEST = "TestBenchmarkRejectsInvalidFreezeProjection"
 REHEARSAL_TEST = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
+FREEZE_CALIBRATION_TEST = "TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
@@ -39,6 +40,7 @@ TESTS = (
     FREEZE_PROJECTION_REJECT_TEST,
     REHEARSAL_TEST,
     "TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved",
+    FREEZE_CALIBRATION_TEST,
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
@@ -57,6 +59,14 @@ EXPECTED = set(TESTS) | {
             "projected_enrollment_completion",
         )),
         (REHEARSAL_TEST, ("mismatched_freeze_digest", "mismatched_sealed_split")),
+        (FREEZE_CALIBRATION_TEST, (
+            "late_calibration_2026-01-05T00:00:00Z", "late_calibration_2026-01-05T12:00:00Z",
+            "scorecard", "scorecard/paid_costs",
+        )),
+        (f"{FREEZE_CALIBRATION_TEST}/scorecard/paid_costs", (
+            "missing_selector", "null_selector", "missing_setup", "null_setup", "zero_selector", "zero_setup",
+            "negative_selector", "extra_setup", "malformed_setup", "wrong_worker", "missing_source", "wrong_episode",
+        )),
     )
     for case in cases
 }

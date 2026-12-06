@@ -49,6 +49,18 @@ FREEZE_PROJECTION_SUBTESTS = [
     )
 ]
 DECISION_GATE = "TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved"
+FREEZE_CALIBRATION = "TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls"
+FREEZE_PAID_COSTS = f"{FREEZE_CALIBRATION}/scorecard/paid_costs"
+FREEZE_CALIBRATION_SUBTESTS = [
+    f"{FREEZE_CALIBRATION}/late_calibration_2026-01-05T00:00:00Z",
+    f"{FREEZE_CALIBRATION}/late_calibration_2026-01-05T12:00:00Z",
+    f"{FREEZE_CALIBRATION}/scorecard",
+    FREEZE_PAID_COSTS,
+    *(f"{FREEZE_PAID_COSTS}/{case}" for case in (
+        "missing_selector", "null_selector", "missing_setup", "null_setup", "zero_selector", "zero_setup",
+        "negative_selector", "extra_setup", "malformed_setup", "wrong_worker", "missing_source", "wrong_episode",
+    )),
+]
 REHEARSAL = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
 REHEARSAL_SUBTESTS = [
     f"{REHEARSAL}/{case}" for case in ("mismatched_freeze_digest", "mismatched_sealed_split")
@@ -81,6 +93,8 @@ EXPECTED = [
     REHEARSAL,
     *REHEARSAL_SUBTESTS,
     DECISION_GATE,
+    FREEZE_CALIBRATION,
+    *FREEZE_CALIBRATION_SUBTESTS,
 ]
 
 
@@ -145,7 +159,7 @@ class SyntheticScorecardCITest(unittest.TestCase):
         for skipped in (f"{MISMATCH}/freeze", f"{LATE_HISTORY}/0s", RANKING,
                         f"{BATCH_REJECT}/swapped_history", f"{HOLDOUT_PINS}/altered_digest",
                         f"{FREEZE_PROJECTION_REJECT}/injected_holdout_archive", REHEARSAL, *REHEARSAL_SUBTESTS,
-                        DECISION_GATE):
+                        DECISION_GATE, f"{FREEZE_PAID_COSTS}/missing_selector"):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -159,7 +173,7 @@ class SyntheticScorecardCITest(unittest.TestCase):
         for missing in (f"{MISMATCH}/paid_costs", f"{DECISION_MISMATCH}/candidate", OUTPUT_LIMIT, RANKING,
                         BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS, *HOLDOUT_TESTS, *HOLDOUT_SUBTESTS,
                         *FREEZE_PROJECTION_TESTS, *FREEZE_PROJECTION_SUBTESTS, REHEARSAL, *REHEARSAL_SUBTESTS,
-                        DECISION_GATE):
+                        DECISION_GATE, FREEZE_CALIBRATION, *FREEZE_CALIBRATION_SUBTESTS):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 
