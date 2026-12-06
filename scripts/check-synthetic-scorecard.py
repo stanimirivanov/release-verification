@@ -18,6 +18,8 @@ HOLDOUT_CONFLICT_TEST = "TestBenchmarkRejectsConflictingSyntheticHoldoutEvidence
 FREEZE_PROJECTION_REJECT_TEST = "TestBenchmarkRejectsInvalidFreezeProjection"
 REHEARSAL_TEST = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
 FREEZE_CALIBRATION_TEST = "TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls"
+FREEZE_DESTINATION_REJECT_TEST = "TestBenchmarkRejectsUnavailableFreezeDestinationBeforeScheduling"
+FREEZE_EVIDENCE_REJECT_TEST = "TestBenchmarkRejectsUnsealedIntakeEvidenceAndPolicyJoins"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
@@ -41,6 +43,9 @@ TESTS = (
     REHEARSAL_TEST,
     "TestBenchmarkScorecardAdvancesOnlyWhenComparatorConsumersArePreserved",
     FREEZE_CALIBRATION_TEST,
+    "TestBenchmarkFreezesSyntheticIntakeWithPinnedLocalScheduler",
+    FREEZE_DESTINATION_REJECT_TEST,
+    FREEZE_EVIDENCE_REJECT_TEST,
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
@@ -66,6 +71,17 @@ EXPECTED = set(TESTS) | {
         (f"{FREEZE_CALIBRATION_TEST}/scorecard/paid_costs", (
             "missing_selector", "null_selector", "missing_setup", "null_setup", "zero_selector", "zero_setup",
             "negative_selector", "extra_setup", "malformed_setup", "wrong_worker", "missing_source", "wrong_episode",
+        )),
+        (FREEZE_DESTINATION_REJECT_TEST, (
+            "occupied_directory", "occupied_symlink", "missing_parent", "regular_file_parent",
+        )),
+        (FREEZE_EVIDENCE_REJECT_TEST, (
+            "full_private_intake_result", "duplicate_projection_member", "ambiguous_projection_member",
+            "owner_projection", "unsealed_split", "missing_reviewed_policy", "duplicate_reviewed_policy",
+            "unrelated_reviewed_policy", "caller-supplied_policy_enrollment", "missing_enrollment_and_policy",
+            "changed_enrollment_reference", "holdout_split_completion_time", "holdout_split_exclusions",
+            "holdout_enrollment_completion_time", "holdout_enrollment_report", "holdout_enrollment_paid_runtimes",
+            "holdout_archive", "holdout_paid_costs",
         )),
     )
     for case in cases

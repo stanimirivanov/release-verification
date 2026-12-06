@@ -204,19 +204,21 @@ The holdout extraction tests compare the extracted scorecard with manual assembl
 
 The freeze-projection extractor tests verify that extraction preserves the original projection bytes, raw number tokens, and archive digests. They feed the extracted projection directly to batch policy preparation and native freeze. The verifier requires all three extractor tests and each of the ten rejection subtests. [Freeze-projection extraction](benchmark-intake.md#extract-the-freeze-projection)
 
-The verifier requires explicit passes for all 22 tests and 53 subtests, with zero skips.
+The offline `freeze-intake` handoff tests use the reviewed Argus scheduler on Linux to reproduce the native freeze bytes and digest and verify that both files are identical on repeat. All four unavailable destination cases must fail before scheduling, with the existing directory untouched. All 18 unsealed evidence and policy join cases must fail before scheduling and leave the output unpublished.
 
-Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests check missing results for the freeze calibration test and all 16 of its subtests. They also check an explicit skip of `scorecard/paid_costs/missing_selector`.
+The verifier requires explicit passes for all 25 tests and 75 subtests, with zero skips.
 
-Before leaving the shell used for the pinned Argus build, run the strict check again with the `missing_selector` case filtered out.
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests check missing results for the freeze calibration test and all 16 of its subtests. They also check an explicit skip of `scorecard/paid_costs/missing_selector`. For the offline handoff, the guard tests check missing results for all three tests and all 22 subtests, and explicit skips for the positive handoff test and cases in both rejection groups.
+
+Before leaving the shell used for the pinned Argus build, run the strict check again with the `occupied_symlink` handoff case filtered out.
 
 ```sh
-GOFLAGS='-skip=^TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls$/^scorecard$/^paid_costs$/^missing_selector$' \
+GOFLAGS='-skip=^TestBenchmarkRejectsUnavailableFreezeDestinationBeforeScheduling$/^occupied_symlink$' \
   CGO_ENABLED=0 GOTOOLCHAIN=go1.27.4 python3 -B scripts/check-synthetic-scorecard.py \
   "$work/predictive-ordered-schedule" "$work/predictive-decisions"
 ```
 
-Go completes successfully. The verifier exits with an error and reports `expected tests did not pass: TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHoldoutControls/scorecard/paid_costs/missing_selector`.
+Go completes successfully. The verifier exits with an error and reports `expected tests did not pass: TestBenchmarkRejectsUnavailableFreezeDestinationBeforeScheduling/occupied_symlink`.
 
 ## Regenerate the held-out scorecard
 
