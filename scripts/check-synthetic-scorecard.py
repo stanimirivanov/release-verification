@@ -63,6 +63,9 @@ TESTS = (
     "TestBenchmarkCostImportKeepsSharedAggregateAndMissingChargesIncomplete",
     PAID_ATTRIBUTION_TEST,
     "TestBenchmarkCostImportRefusesToOverwritePriorCharges",
+    "TestArchiveReconcilesWholeLivePopulation",
+    "TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls",
+    "TestBenchmarkFreezeRejectsHoldoutArchive",
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
