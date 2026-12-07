@@ -210,19 +210,21 @@ The verifier requires all eight native intake tests and the seven independently 
 
 The paid-cost import tests cover receipt provenance, measured zero, missing and unknown charges, split eligibility, ambiguous attribution, and refusal to overwrite prior charges. The verifier requires all six import tests, the three full-control overhead subtests, and the 13 invalid attribution subtests.
 
-The verifier requires explicit passes for all 39 tests and 98 subtests, with zero skips.
+The archive reconciliation test distinguishes confirmed failures from contradictions and incomplete controls across the full eligible population. The split test keeps linked PR revisions together and admits only controls completed before the enrollment cutoff. A direct freeze test checks that native freeze rejects a holdout archive.
 
-Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests check missing results for the freeze calibration test and all 16 of its subtests. They also check an explicit skip of `scorecard/paid_costs/missing_selector`. For the offline handoff, the guard tests check missing results for all three tests and all 22 subtests, and explicit skips for the positive handoff test and cases in both rejection groups. For native intake, they check missing results for all eight tests and seven ledger subtests, and explicit skips for the two-pair batch and `missing_ledger`. For paid-cost import, they check every missing result and explicit skips of the paid attempt and overhead evidence test and the `multiple_lines_for_one_attempt` attribution subtest with a successful Go exit.
+The verifier requires explicit passes for all 42 tests and 98 subtests, with zero skips.
 
-Before leaving the shell used for the pinned Argus build, run the strict check again with the `full-control` paid-cost import subtest filtered out.
+Run `python3 -B scripts/test_synthetic_scorecard_ci.py` to verify the CI check's failure paths, including a missing binary, a failed Go invocation, an explicit skip, and a missing expected result. The guard tests check missing results for the freeze calibration test and all 16 of its subtests. They also check an explicit skip of `scorecard/paid_costs/missing_selector`. For the offline handoff, the guard tests check missing results for all three tests and all 22 subtests, and explicit skips for the positive handoff test and cases in both rejection groups. For native intake, they check missing results for all eight tests and seven ledger subtests, and explicit skips for the two-pair batch and `missing_ledger`. For paid-cost import, they check every missing result and explicit skips of the paid attempt and overhead evidence test and the `multiple_lines_for_one_attempt` attribution subtest with a successful Go exit. They also check skipped and missing results for each archive, split, and direct freeze test.
+
+Before leaving the shell used for the pinned Argus build, run the strict check again with the lineage split test filtered out.
 
 ```sh
-GOFLAGS='-skip=^TestBenchmarkSplitUsesImportedFullControlOverhead$/^full-control$' \
+GOFLAGS='-skip=^TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls$' \
   CGO_ENABLED=0 GOTOOLCHAIN=go1.27.4 python3 -B scripts/check-synthetic-scorecard.py \
   "$work/predictive-ordered-schedule" "$work/predictive-decisions"
 ```
 
-Go completes successfully. The verifier exits with an error and reports `expected tests did not pass: TestBenchmarkSplitUsesImportedFullControlOverhead/full-control`.
+Go completes successfully. The verifier exits with an error and reports `expected tests did not pass: TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls`.
 
 ## Regenerate the held-out scorecard
 

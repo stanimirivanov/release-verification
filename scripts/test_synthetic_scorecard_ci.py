@@ -115,6 +115,11 @@ PAID_IMPORT_SUBTESTS = [
         "foreign_episode", "foreign_workflow", "foreign_worker", "mutable_source",
     )),
 ]
+ARCHIVE_SPLIT_FREEZE_TESTS = (
+    "TestArchiveReconcilesWholeLivePopulation",
+    "TestSplitKeepsLineageTogetherAndReleasesOnlyEarlierControls",
+    "TestBenchmarkFreezeRejectsHoldoutArchive",
+)
 REHEARSAL = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
 REHEARSAL_SUBTESTS = [
     f"{REHEARSAL}/{case}" for case in ("mismatched_freeze_digest", "mismatched_sealed_split")
@@ -155,6 +160,7 @@ EXPECTED = [
     *INTAKE_LEDGER_SUBTESTS,
     *PAID_IMPORT_TESTS,
     *PAID_IMPORT_SUBTESTS,
+    *ARCHIVE_SPLIT_FREEZE_TESTS,
 ]
 
 
@@ -222,7 +228,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
                         DECISION_GATE, f"{FREEZE_PAID_COSTS}/missing_selector", FREEZE_INTAKE,
                         f"{FREEZE_DESTINATION_REJECT}/occupied_symlink", f"{FREEZE_EVIDENCE_REJECT}/holdout_paid_costs",
                         INTAKE_BATCH, f"{INTAKE_LEDGER}/missing_ledger",
-                        PAID_IMPORT, f"{PAID_ATTRIBUTION}/multiple_lines_for_one_attempt"):
+                        PAID_IMPORT, f"{PAID_ATTRIBUTION}/multiple_lines_for_one_attempt",
+                        *ARCHIVE_SPLIT_FREEZE_TESTS):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -238,7 +245,7 @@ class SyntheticScorecardCITest(unittest.TestCase):
                         *FREEZE_PROJECTION_TESTS, *FREEZE_PROJECTION_SUBTESTS, REHEARSAL, *REHEARSAL_SUBTESTS,
                         DECISION_GATE, FREEZE_CALIBRATION, *FREEZE_CALIBRATION_SUBTESTS,
                         *FREEZE_HANDOFF_TESTS, *FREEZE_HANDOFF_SUBTESTS, *INTAKE_TESTS, *INTAKE_LEDGER_SUBTESTS,
-                        *PAID_IMPORT_TESTS, *PAID_IMPORT_SUBTESTS):
+                        *PAID_IMPORT_TESTS, *PAID_IMPORT_SUBTESTS, *ARCHIVE_SPLIT_FREEZE_TESTS):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 
