@@ -21,6 +21,8 @@ FREEZE_CALIBRATION_TEST = "TestBenchmarkFreezesCalibratedCapsAndOrdersWithoutHol
 FREEZE_DESTINATION_REJECT_TEST = "TestBenchmarkRejectsUnavailableFreezeDestinationBeforeScheduling"
 FREEZE_EVIDENCE_REJECT_TEST = "TestBenchmarkRejectsUnsealedIntakeEvidenceAndPolicyJoins"
 INTAKE_LEDGER_TEST = "TestBenchmarkIntakeBindsEnrollmentToIndependentlyClosedLedger"
+PAID_OVERHEAD_TEST = "TestBenchmarkSplitUsesImportedFullControlOverhead"
+PAID_ATTRIBUTION_TEST = "TestBenchmarkCostImportRejectsInvalidAttribution"
 TESTS = (
     "TestBenchmarkScoresSyntheticFreezeOffline",
     MISMATCH_TEST,
@@ -55,6 +57,12 @@ TESTS = (
     "TestBenchmarkIntakeKeepsOriginalEnrollmentForSameBuildPair",
     "TestBenchmarkIntakeSeparatesScorecardTelemetryCoverage",
     "TestBenchmarkIntakeProjectsFreezeWithoutHoldoutTimingsOrLabels",
+    "TestBenchmarkImportsPaidAttemptAndOverheadEvidence",
+    PAID_OVERHEAD_TEST,
+    "TestBenchmarkImportsSharedOwnerReceiptForMeasuredZero",
+    "TestBenchmarkCostImportKeepsSharedAggregateAndMissingChargesIncomplete",
+    PAID_ATTRIBUTION_TEST,
+    "TestBenchmarkCostImportRefusesToOverwritePriorCharges",
 )
 EXPECTED = set(TESTS) | {
     f"{test}/{case}"
@@ -95,6 +103,12 @@ EXPECTED = set(TESTS) | {
         (INTAKE_LEDGER_TEST, (
             "missing_ledger", "rewritten_source_bytes", "shortened_range", "changed_policy",
             "replaced_revision_in_an_ordinal", "outcome-selected_eligibility", "out-of-order_source",
+        )),
+        (PAID_OVERHEAD_TEST, ("fixture-env", "full-control", "argus")),
+        (PAID_ATTRIBUTION_TEST, (
+            "duplicate_source_line", "multiple_lines_for_one_attempt", "unknown_producer", "unknown_attempt",
+            "unknown_environment", "unknown_selector", "mixed_component", "negative_amount", "overflow",
+            "foreign_episode", "foreign_workflow", "foreign_worker", "mutable_source",
         )),
     )
     for case in cases
