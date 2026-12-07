@@ -96,6 +96,25 @@ INTAKE_LEDGER_SUBTESTS = [
         "replaced_revision_in_an_ordinal", "outcome-selected_eligibility", "out-of-order_source",
     )
 ]
+PAID_IMPORT = "TestBenchmarkImportsPaidAttemptAndOverheadEvidence"
+PAID_OVERHEAD = "TestBenchmarkSplitUsesImportedFullControlOverhead"
+PAID_ATTRIBUTION = "TestBenchmarkCostImportRejectsInvalidAttribution"
+PAID_IMPORT_TESTS = (
+    PAID_IMPORT,
+    PAID_OVERHEAD,
+    "TestBenchmarkImportsSharedOwnerReceiptForMeasuredZero",
+    "TestBenchmarkCostImportKeepsSharedAggregateAndMissingChargesIncomplete",
+    PAID_ATTRIBUTION,
+    "TestBenchmarkCostImportRefusesToOverwritePriorCharges",
+)
+PAID_IMPORT_SUBTESTS = [
+    *(f"{PAID_OVERHEAD}/{case}" for case in ("fixture-env", "full-control", "argus")),
+    *(f"{PAID_ATTRIBUTION}/{case}" for case in (
+        "duplicate_source_line", "multiple_lines_for_one_attempt", "unknown_producer", "unknown_attempt",
+        "unknown_environment", "unknown_selector", "mixed_component", "negative_amount", "overflow",
+        "foreign_episode", "foreign_workflow", "foreign_worker", "mutable_source",
+    )),
+]
 REHEARSAL = "TestBenchmarkRehearsesSyntheticIntakeToScorecard"
 REHEARSAL_SUBTESTS = [
     f"{REHEARSAL}/{case}" for case in ("mismatched_freeze_digest", "mismatched_sealed_split")
@@ -134,6 +153,8 @@ EXPECTED = [
     *FREEZE_HANDOFF_SUBTESTS,
     *INTAKE_TESTS,
     *INTAKE_LEDGER_SUBTESTS,
+    *PAID_IMPORT_TESTS,
+    *PAID_IMPORT_SUBTESTS,
 ]
 
 
@@ -200,7 +221,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
                         f"{FREEZE_PROJECTION_REJECT}/injected_holdout_archive", REHEARSAL, *REHEARSAL_SUBTESTS,
                         DECISION_GATE, f"{FREEZE_PAID_COSTS}/missing_selector", FREEZE_INTAKE,
                         f"{FREEZE_DESTINATION_REJECT}/occupied_symlink", f"{FREEZE_EVIDENCE_REJECT}/holdout_paid_costs",
-                        INTAKE_BATCH, f"{INTAKE_LEDGER}/missing_ledger"):
+                        INTAKE_BATCH, f"{INTAKE_LEDGER}/missing_ledger",
+                        PAID_IMPORT, f"{PAID_ATTRIBUTION}/multiple_lines_for_one_attempt"):
             with self.subTest(skipped=skipped):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != skipped]
                 events.append({"Action": "skip", "Test": skipped})
@@ -215,7 +237,8 @@ class SyntheticScorecardCITest(unittest.TestCase):
                         BATCH_BUILD, BATCH_REJECT, *BATCH_SUBTESTS, *HOLDOUT_TESTS, *HOLDOUT_SUBTESTS,
                         *FREEZE_PROJECTION_TESTS, *FREEZE_PROJECTION_SUBTESTS, REHEARSAL, *REHEARSAL_SUBTESTS,
                         DECISION_GATE, FREEZE_CALIBRATION, *FREEZE_CALIBRATION_SUBTESTS,
-                        *FREEZE_HANDOFF_TESTS, *FREEZE_HANDOFF_SUBTESTS, *INTAKE_TESTS, *INTAKE_LEDGER_SUBTESTS):
+                        *FREEZE_HANDOFF_TESTS, *FREEZE_HANDOFF_SUBTESTS, *INTAKE_TESTS, *INTAKE_LEDGER_SUBTESTS,
+                        *PAID_IMPORT_TESTS, *PAID_IMPORT_SUBTESTS):
             with self.subTest(missing=missing):
                 events = [{"Action": "pass", "Test": test} for test in EXPECTED if test != missing]
 
